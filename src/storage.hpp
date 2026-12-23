@@ -1,0 +1,56 @@
+#pragma once
+#include "bindings.hpp"
+#include <array>
+#include <filesystem>
+#include <map>
+#include <string>
+#include <vector>
+#include <nlohmann/json.hpp>
+
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+
+struct Settings {
+    fs::path root, config, cores, system, saves, browse, game_directory, location_file, next_data;
+    std::string display;
+    bool fullscreen = true, fps = false, multitap = false, linear = false;
+    bool pause_on_controller_disconnect = true;
+    std::string nes_multitap = "auto";
+    std::array<bool, 2> ps1_analog{false, false};
+    std::map<std::string, std::string> options;
+    std::map<std::string, std::string> preferred_cores;
+    Json profiles = Json::object();
+    Json keyboard_bindings = Json::object(), core_bindings = Json::object();
+    std::string active_game;
+    explicit Settings(fs::path data = {});
+    void write() const;
+    fs::path browser_start() const;
+    void set_game_directory(const fs::path& directory);
+    static fs::path checked_directory(const fs::path& directory);
+    static std::string game_identity(const fs::path& game);
+    void activate_game(const fs::path& game);
+    Json general_value(const std::string& key) const;
+    Json value(const std::string& key) const;
+    bool overridden(const std::string& key, bool option = false) const;
+    void set_value(const std::string& key, const Json& value, bool per_game = false);
+    void inherit(const std::string& key, bool option = false);
+    std::string option_value(const std::string& key) const;
+    void set_option(const std::string& key, const std::string& value, bool per_game = false);
+    std::string keyboard_binding(unsigned input) const;
+    void set_keyboard_binding(unsigned input, const std::string& key, bool inherit = false);
+    std::string core_binding(const std::string& core, unsigned input, bool per_game = true) const;
+    bool binding_overridden(const std::string& core, unsigned input) const;
+    void set_core_binding(const std::string& core, unsigned input, const std::string& destination,
+                          bool per_game = false, bool inherit = false);
+};
+
+std::string lower(std::string text);
+std::string console_name(const fs::path& core);
+// Extension-based hints in priority order, not guaranteed content detection.
+std::vector<std::string> suggested_core(const fs::path& game);
+void atomic_write(const fs::path& path, const void* data, size_t size);
+
+struct ImportResult { size_t copied = 0, skipped = 0; };
+// Never replaces destination files or follows symlinks.
+ImportResult copy_missing(const fs::path& source, const fs::path& destination,
+    const std::vector<std::pair<std::string, std::string>>& relocate = {});

@@ -1,0 +1,262 @@
+#include "storage.hpp"
+#include <algorithm>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <unistd.h>
+
+static void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+
+int main() {
+    try {
+        auto name = (fs::temp_directory_path() / "lilt-storage-test-XXXXXX").string();
+        auto directory = mkdtemp(name.data());
+        check(directory != nullptr, "create isolated test directory");
+        fs::path root = directory;
+        fs::create_directories(root / "source/core");
+        fs::create_directories(root / "target/core");
+        atomic_write(root / "source/core/game.srm", "new", 3);
+        atomic_write(root / "target/core/game.srm", "old", 3);
+        atomic_write(root / "source/another.srm", "save", 4);
+        fs::create_symlink(root / "source/another.srm", root / "source/symlink.srm");
+        fs::create_directory_symlink(root / "source/core", root / "source/linked");
+        auto result = copy_missing(root / "source", root / "target");
+        check(result.copied == 1, "copy count");
+        check(result.skipped == 3, "skip count");
+        std::string text; std::ifstream(root / "target/core/game.srm") >> text;
+        check(text == "old", "existing data was replaced");
+        check(!fs::exists(root / "target/symlink.srm"), "followed a source symlink");
+        bool rejected = false;
+        try { copy_missing(root / "source", root / "source/child"); } catch (...) { rejected = true; }
+        check(rejected, "overlapping import accepted");
+        fs::create_directories(root / "source2/sub");
+        atomic_write(root / "source2/sub/test", "x", 1);
+        fs::create_directory_symlink(root / "source", root / "target/sub");
+        result = copy_missing(root / "source2", root / "target");
+        check(result.copied == 0, "followed a destination symlink");
+        fs::create_directories(root / "old/system/np2kai");
+        auto old_path = (root / "old/system/font.bmp").string();
+        auto config = "fontfile = " + old_path + "\n";
+        atomic_write(root / "old/system/np2kai/np2kai.cfg", config.data(), config.size());
+        copy_missing(root / "old/system", root / "new/system",
+            {{(root / "old/system").string(), (root / "new/system").string()}});
+        std::ifstream relocated(root / "new/system/np2kai/np2kai.cfg");
+        std::string line; std::getline(relocated, line);
+        check(line == "fontfile = " + (root / "new/system/font.bmp").string(), "absolute config paths not relocated");
+        Settings settings(root / "settings");
+        check(settings.pause_on_controller_disconnect &&
+              settings.general_value("pause_on_controller_disconnect") == true, "disconnect pause default");
+        // Old settings files without the new key must retain automatic pausing.
+        {
+            auto legacy = root / "legacy-disconnect";
+            fs::create_directories(legacy);
+            std::ofstream(legacy / "settings.json") << R"({"fps":true,"profiles":{}})";
+            Settings loaded(legacy);
+            check(loaded.pause_on_controller_disconnect && loaded.fps, "legacy disconnect pause default");
+        }
+        settings.set_value("pause_on_controller_disconnect", false);
+        settings.fps = true; settings.display = "test"; settings.options["x"] = "y";
+        settings.ps1_analog = {true, false}; settings.nes_multitap = "four_score"; settings.write();
+        Settings roundtrip(root / "settings");
+        check(!roundtrip.pause_on_controller_disconnect &&
+              roundtrip.general_value("pause_on_controller_disconnect") == false, "disconnect Off roundtrip");
+        roundtrip.set_value("pause_on_controller_disconnect", true);
+        roundtrip.write();
+        check(Settings(root / "settings").pause_on_controller_disconnect, "disconnect On roundtrip");
+        check(roundtrip.fps && roundtrip.display == "test" && roundtrip.options.at("x") == "y", "settings roundtrip");
+        check(roundtrip.ps1_analog[0] && !roundtrip.ps1_analog[1], "PS1 analog settings roundtrip");
+        check(roundtrip.nes_multitap == "four_score" && !roundtrip.multitap, "NES/SNES adapter persistence isolation");
+        bool invalid_adapter = false;
+        try { roundtrip.set_value("nes_multitap", "invalid"); } catch (...) { invalid_adapter = true; }
+        check(invalid_adapter && roundtrip.nes_multitap == "four_score", "invalid NES adapter accepted");
+        auto games = root / "video games";
+        fs::create_directories(games);
+        settings.set_game_directory(games);
+        settings.browse = root / "source";
+        settings.write();
+        Settings game_settings(root / "settings");
+        check(game_settings.game_directory == games && game_settings.browser_start() == games, "base game folder roundtrip/start");
+        bool invalid_game_directory = false;
+        try { game_settings.set_game_directory(root / "missing"); } catch (...) { invalid_game_directory = true; }
+        check(invalid_game_directory && game_settings.game_directory == games, "invalid base folder changed setting");
+        fs::rename(games, root / "disconnected-games");
+        check(game_settings.browser_start() == game_settings.browse && game_settings.game_directory == games,
+            "missing base folder did not safely fall back/preserve preference");
+        game_settings.set_game_directory({});
+        check(game_settings.game_directory.empty() && game_settings.browser_start() == game_settings.browse, "clear base folder");
+        game_settings.set_game_directory("~");
+        check(game_settings.game_directory == fs::path(std::getenv("HOME")), "base folder tilde expansion");
+        Settings profile_settings(root / "profile-data");
+        profile_settings.options["fixture"] = "general";
+        auto game_a = root / "games/a.cue", game_b = root / "games/b.cue";
+        profile_settings.activate_game(game_a);
+        profile_settings.set_value("fps", true, true);
+        profile_settings.set_value("ps1_analog_1", true, true);
+        profile_settings.set_value("nes_multitap", "famicom", true);
+        profile_settings.options["swanstation_ControllerPorts_MultitapMode"] = "Disabled";
+        profile_settings.set_option("swanstation_ControllerPorts_MultitapMode", "BothPorts", true);
+        profile_settings.set_option("fixture", "override", true);
+        check(profile_settings.value("fps") == true && !profile_settings.fps, "per-game frontend leaked globally");
+        check(profile_settings.value("ps1_analog_1") == true && !profile_settings.ps1_analog[1], "per-game device leaked globally");
+        check(profile_settings.option_value("fixture") == "override" && profile_settings.options.at("fixture") == "general",
+            "per-game option leaked globally");
+        profile_settings.activate_game(game_b);
+        check(profile_settings.value("fps") == false && profile_settings.option_value("fixture") == "general", "profile leaked to another game");
+        check(profile_settings.value("nes_multitap") == "auto" &&
+              profile_settings.option_value("swanstation_ControllerPorts_MultitapMode") == "Disabled", "multitap profile leaked");
+        profile_settings.activate_game(game_a);
+        profile_settings.write();
+        Settings restored_profile(root / "profile-data");
+        restored_profile.activate_game(game_a);
+        check(restored_profile.value("fps") == true && restored_profile.option_value("fixture") == "override", "profile roundtrip");
+        check(restored_profile.value("nes_multitap") == "famicom" &&
+              restored_profile.option_value("swanstation_ControllerPorts_MultitapMode") == "BothPorts", "multitap profile roundtrip");
+        restored_profile.inherit("nes_multitap");
+        restored_profile.inherit("swanstation_ControllerPorts_MultitapMode", true);
+        restored_profile.nes_multitap = "off";
+        restored_profile.options["swanstation_ControllerPorts_MultitapMode"] = "Port2Only";
+        check(restored_profile.value("nes_multitap") == "off" &&
+              restored_profile.option_value("swanstation_ControllerPorts_MultitapMode") == "Port2Only", "multitap inheritance");
+        restored_profile.inherit("fps"); restored_profile.inherit("fixture", true);
+        restored_profile.fps = true; restored_profile.options["fixture"] = "updated-general";
+        check(!restored_profile.overridden("fps") && restored_profile.value("fps") == true &&
+            restored_profile.option_value("fixture") == "updated-general", "inheritance did not follow general setting");
+        restored_profile.activate_game(root / "moved/a.cue");
+        check(!restored_profile.overridden("ps1_analog_1"), "profiles are not tied to location");
+        {
+            Settings modes(root / "ps1-modes");
+            auto game = root / "games/controller.cue";
+            for (unsigned p = 0; p < 2; ++p) {
+                auto key = "ps1_controller_" + std::to_string(p);
+                auto analog = "ps1_analog_" + std::to_string(p);
+                auto force = "swanstation_Controller" + std::to_string(p + 1) + "_ForceAnalog";
+                // All four old combinations, including the dormant ForceAnalog
+                // preference on a digital device, must load without rewriting.
+                for (bool enabled : {false, true}) for (bool forced : {false, true}) {
+                    modes.ps1_analog[p] = enabled;
+                    modes.options[force] = forced ? "true" : "false";
+                    auto expected = !enabled ? "digital" : forced ? "forced_analog" : "dualshock";
+                    modes.activate_game(game);
+                    check(modes.general_value(key) == expected && modes.value(key) == expected,
+                          "legacy PS1 global combination composed incorrectly");
+                    modes.set_value(analog, !enabled, true);
+                    auto profiles = modes.profiles;
+                    check(modes.value(key) == (enabled ? "digital" : forced ? "forced_analog" : "dualshock") &&
+                          modes.overridden(key) && modes.profiles == profiles, "legacy partial device override");
+                    modes.inherit(key);
+                    modes.set_option(force, forced ? "false" : "true", true);
+                    check(modes.value(key) == (!enabled ? "digital" : forced ? "dualshock" : "forced_analog"),
+                          "legacy partial force override");
+                    modes.inherit(key);
+                    check(!modes.overridden(key), "combined PS1 inheritance did not clear both old keys");
+                    modes.write();
+                    Settings legacy(modes.root); legacy.activate_game(game);
+                    check(legacy.value(key) == expected && legacy.options.at(force) == modes.options.at(force),
+                          "legacy PS1 combination changed on reload");
+                }
+                for (const std::string mode : {"digital", "dualshock", "forced_analog"}) {
+                    modes.set_value(key, mode);
+                    check(modes.general_value(key) == mode && modes.ps1_analog[p] == (mode != "digital") &&
+                          modes.options.at(force) == (mode == "forced_analog" ? "true" : "false"),
+                          "combined PS1 global mode did not update both settings");
+                    modes.set_value(key, mode, true);
+                    modes.set_value(key, mode == "digital" ? "forced_analog" : "digital");
+                    check(modes.value(key) == mode && modes.overridden(analog) && modes.overridden(force, true),
+                          "explicit PS1 profile did not pin the entire mode");
+                    modes.write();
+                    Settings saved(modes.root); saved.activate_game(game);
+                    check(saved.value(key) == mode && saved.overridden(key), "combined PS1 profile roundtrip");
+                    saved.activate_game(root / "games/other.cue");
+                    check(saved.value(key) == saved.general_value(key) && !saved.overridden(key), "PS1 profile leaked");
+                    modes.inherit(key);
+                    check(modes.value(key) == modes.general_value(key) && !modes.overridden(key),
+                          "combined Default did not follow current general mode");
+                }
+                auto profiles = modes.profiles, general = modes.general_value(key);
+                for (const Json invalid : {Json("invalid"), Json(true), Json(2), Json()}) {
+                    bool rejected = false;
+                    try { modes.set_value(key, invalid, true); } catch (...) { rejected = true; }
+                    check(rejected && modes.profiles == profiles && modes.general_value(key) == general,
+                          "invalid PS1 mode mutated preferences");
+                }
+                modes.activate_game({});
+                bool rejected = false;
+                try { modes.set_value(key, "dualshock", true); } catch (...) { rejected = true; }
+                check(rejected && modes.profiles == profiles, "PS1 mode accepted a missing active profile");
+            }
+        }
+        Settings directories(root / "directory-anchor");
+        auto original_root = directories.root;
+        atomic_write(directories.saves / "keep.srm", "keep", 4);
+        auto new_data = root / "new-data";
+        fs::create_directories(new_data);
+        directories.system = root / "custom-firmware";
+        directories.saves = root / "custom-saves";
+        directories.next_data = Settings::checked_directory(new_data);
+        directories.write();
+        check(directories.root == original_root && fs::exists(original_root / "saves/keep.srm"), "data change moved files or applied immediately");
+        Settings redirected(root / "directory-anchor");
+        check(redirected.root == new_data && !fs::exists(new_data / "saves/keep.srm"), "next-launch data redirect or no-migration behavior");
+        redirected.next_data = original_root; redirected.write();
+        Settings returned(root / "directory-anchor");
+        check(returned.root == original_root && returned.system == directories.system && returned.saves == directories.saves,
+            "directory settings persistence or return-to-original data path");
+        const std::vector<std::pair<std::string, std::string>> formats{
+            {"bsnes_hd_beta_libretro.so", "smc sfc swc fig gb gbc bs"},
+            {"np2kai_libretro.so", "d98 zip 98d fdi fdd 2hd tfd d88 88d hdm xdf dup cmd hdi thd nhd hdd hdn"},
+            {"swanstation_libretro.so", "exe psexe cue bin img iso chd pbp ecm mds psf m3u"},
+            {"dolphin_libretro.so", "gcm iso wbfs ciso gcz elf dol dff tgc wad rvz m3u wia"},
+            {"melondsds_libretro.so", "nds ids dsi"},
+            {"mesen_libretro.so", "nes fds unf unif"},
+            {"mupen64plus_next_libretro.so", "n64 v64 z64 ndd bin u1"},
+            {"pcsx2_libretro.so", "elf iso ciso cue bin gz chd cso zso mdf nrg dump img m3u"},
+            {"picodrive_libretro.so", "bin gen smd md 32x cue iso chd sms gg sg sc m3u 68k sgd pco"},
+            {"stella2023_libretro.so", "a26 bin"},
+        };
+        std::map<std::string, std::vector<std::string>> expected;
+        for (const auto& [core, extensions] : formats) {
+            std::istringstream in(extensions);
+            for (std::string extension; in >> extension;) expected[extension].push_back(core);
+        }
+        for (const auto& [extension, cores] : expected) {
+            auto result = suggested_core(root / ("game." + extension));
+            check(result == cores, "core suggestion format coverage/priority");
+            check(std::set<std::string>(result.begin(), result.end()).size() == result.size(), "duplicate core suggestion");
+        }
+        check(suggested_core("A.SFC") == std::vector<std::string>{"bsnes_hd_beta_libretro.so"}, "case-insensitive extension");
+        check(suggested_core("A.NdS") == std::vector<std::string>{"melondsds_libretro.so"}, "mixed-case DS extension");
+        check(suggested_core("A.iso") == std::vector<std::string>{
+            "swanstation_libretro.so", "dolphin_libretro.so", "pcsx2_libretro.so", "picodrive_libretro.so"},
+            "ambiguous ISO must offer all candidates in priority order");
+        check(suggested_core("A.cue") == std::vector<std::string>{
+            "swanstation_libretro.so", "pcsx2_libretro.so", "picodrive_libretro.so"}, "shared CUE suggestions");
+        check(suggested_core("A.chd") == suggested_core("A.cue"), "shared CHD suggestions");
+        check(suggested_core("A.m3u") == suggested_core("A.iso"), "shared playlist suggestions");
+        for (const auto& path : {fs::path{}, fs::path("no-extension"), fs::path("A.sfc.bak"),
+                                 fs::path("a.nds/game.unknown"), fs::path("game.png"), fs::path(".nds")})
+            check(suggested_core(path).empty(), "unknown/sidecar path was suggested a core");
+        check(console_name("swanstation_libretro.so") == "PlayStation", "PS1 label");
+        check(console_name("melondsds_libretro.so") == "Nintendo DS", "DS label");
+        check(console_name("MESEN_libretro.so") == "Nintendo Entertainment System / Famicom", "NES label");
+        check(console_name("mupen64plus_next_libretro.so") == "Nintendo 64", "N64 label");
+        check(console_name("pcsx2_libretro.so") == "PlayStation 2", "PS2 label");
+        check(console_name("picodrive_libretro.so").starts_with("Sega Master System"), "Sega label");
+        check(console_name("stella2023_libretro.so") == "Atari 2600", "2600 label");
+        check(console_name("unknown_libretro.so") == "unknown_libretro", "unknown label fallback");
+        const auto old_cwd = fs::current_path();
+        const auto project = fs::read_symlink("/proc/self/exe").parent_path().parent_path();
+        fs::create_directories(root / "different-working-directory");
+        fs::current_path(root / "different-working-directory");
+        fs::current_path(old_cwd);
+        // Only delete this test's uniquely named fixture directory.
+        fs::remove_all(root);
+        std::cout << "All storage tests passed.\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n';
+        return 1;
+    }
+}

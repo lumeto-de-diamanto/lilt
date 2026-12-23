@@ -1,0 +1,200 @@
+#include "runtime.hpp"
+#include <iostream>
+#include <stdexcept>
+
+Core* Core::current = nullptr;
+struct LightRecord {
+    Uint8 r = 0, g = 0, b = 0;
+    int player = -1, calls = 0;
+};
+
+static bool record_led(void* data, Uint8 r, Uint8 g, Uint8 b) {
+    auto& record = *static_cast<LightRecord*>(data);
+    record.r = r; record.g = g; record.b = b; ++record.calls;
+    return true;
+}
+
+static void record_player(void* data, int player) {
+    static_cast<LightRecord*>(data)->player = player;
+}
+
+static bool matches(const LightRecord& record, unsigned player) {
+    // Assert the actual output bytes, not another transform of the production palette.
+    static constexpr Uint8 expected[8][3]{
+        {0, 0, 64}, {64, 0, 0}, {0, 64, 0}, {32, 0, 32},
+        {32, 16, 0}, {0, 16, 16}, {32, 32, 32}, {32, 32, 0},
+    };
+    return player < 8 && record.calls > 0 &&
+        record.r == expected[player][0] && record.g == expected[player][1] && record.b == expected[player][2];
+}
+
+static void check(bool ok, const char* what) {
+    if (!ok) throw std::runtime_error(std::string(what) + ": " + SDL_GetError());
+}
+
+int main() {
+    try {
+        check(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_GAMEPAD), "SDL init");
+        {
+            LightRecord lights[2];
+            Input input;
+            SDL_VirtualJoystickDesc desc{};
+            SDL_INIT_INTERFACE(&desc);
+            desc.type = SDL_JOYSTICK_TYPE_GAMEPAD;
+            desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+            desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT;
+            desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+            desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
+            desc.name = "Lilt test controller";
+            desc.userdata = &lights[0];
+            desc.SetLED = record_led;
+            desc.SetPlayerIndex = record_player;
+            SDL_VirtualJoystickTouchpadDesc touchpad{};
+            touchpad.nfingers = 2;
+            desc.ntouchpads = 1; desc.touchpads = &touchpad;
+            auto id = SDL_AttachVirtualJoystick(&desc);
+            check(id != 0, "attach");
+            SDL_UpdateGamepads();
+            input.added(id);
+            unsigned slot = 0;
+            while (slot < input.pads.size() && (!input.pads[slot] || SDL_GetGamepadID(input.pads[slot]) != id)) ++slot;
+            check(slot < input.pads.size(), "autoconnect");
+            // Map one physical controller to P1 before testing.
+            input.swap_players(slot, 0);
+            check(matches(lights[0], 0) && lights[0].player == 0, "P1 lightbar color/index");
+            desc.name = "Lilt second test controller";
+            desc.userdata = &lights[1];
+            auto second_id = SDL_AttachVirtualJoystick(&desc);
+            check(second_id != 0, "attach second controller");
+            SDL_UpdateGamepads(); input.added(second_id);
+            unsigned second_slot = 0;
+            while (second_slot < input.pads.size() &&
+                (!input.pads[second_slot] || SDL_GetGamepadID(input.pads[second_slot]) != second_id)) ++second_slot;
+            check(second_slot < input.pads.size(), "second controller autoconnect");
+            input.swap_players(second_slot, 1);
+            check(matches(lights[1], 1) && lights[1].player == 1, "P2 lightbar color/index");
+            for (unsigned player = 2; player < input.pads.size(); ++player) {
+                input.swap_players(0, player);
+                check(matches(lights[0], player) && lights[0].player == int(player), "player lightbar palette/index");
+                input.swap_players(player, 0);
+            }
+            check(lights[0].r != lights[1].r || lights[0].g != lights[1].g || lights[0].b != lights[1].b,
+                "P1 and P2 received the same color");
+            input.swap_players(0, 1);
+            check(matches(lights[0], 1) && matches(lights[1], 0), "lightbar colors did not follow reassignment");
+            input.swap_players(0, 1);
+            {
+                auto locate = [&](SDL_JoystickID wanted) {
+                    for (unsigned p = 0; p < input.pads.size(); ++p)
+                        if (input.pads[p] && SDL_GetGamepadID(input.pads[p]) == wanted) return p;
+                    throw std::runtime_error("move test controller lost");
+                };
+                auto* first = SDL_GetGamepadJoystick(input.pads[0]);
+                auto* second = SDL_GetGamepadJoystick(input.pads[1]);
+                input.identities[0] = "move-test-first"; input.identities[1] = "move-test-second";
+                check(SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_SOUTH, true) &&
+                      SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_EAST, true), "move routing buttons");
+                SDL_UpdateGamepads();
+                for (bool occupied : {false, true})
+                    for (unsigned source = 0; source < 8; ++source)
+                        for (unsigned target = 0; target < 8; ++target) {
+                            input.swap_players(locate(id), source);
+                            if (source != target) {
+                                unsigned other = target;
+                                if (!occupied) {
+                                    other = 0;
+                                    while (other == source || other == target) ++other;
+                                }
+                                input.swap_players(locate(second_id), other);
+                            }
+                            input.snapshot();
+                            auto expected_pads = input.pads; auto expected_ids = input.identities;
+                            std::swap(expected_pads[source], expected_pads[target]);
+                            std::swap(expected_ids[source], expected_ids[target]);
+                            auto buttons = input.buttons; auto axes = input.axes; auto strengths = input.button_strengths;
+                            int calls[] = {lights[0].calls, lights[1].calls};
+                            input.swap_players(source, target);
+                            check(input.pads == expected_pads && input.identities == expected_ids, "arbitrary move/swap identity");
+                            if (source == target)
+                                check(input.buttons == buttons && input.axes == axes && input.button_strengths == strengths &&
+                                      lights[0].calls == calls[0] && lights[1].calls == calls[1], "same-slot move was not a no-op");
+                            input.snapshot();
+                            for (unsigned p = 0; p < 8; ++p) {
+                                bool a = input.pads[p] && SDL_GetGamepadID(input.pads[p]) == id;
+                                bool b = input.pads[p] && SDL_GetGamepadID(input.pads[p]) == second_id;
+                                check(bool(input.state(p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B)) == a &&
+                                      bool(input.state(p, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A)) == b,
+                                      "move/swap left input in the wrong player slot");
+                            }
+                            check(matches(lights[0], locate(id)) && lights[0].player == int(locate(id)) &&
+                                  matches(lights[1], locate(second_id)) && lights[1].player == int(locate(second_id)),
+                                  "arbitrary move/swap lightbar/index");
+                        }
+                input.swap_players(locate(id), 0); input.swap_players(locate(second_id), 1);
+                check(SDL_SetJoystickVirtualButton(first, SDL_GAMEPAD_BUTTON_SOUTH, false) &&
+                      SDL_SetJoystickVirtualButton(second, SDL_GAMEPAD_BUTTON_EAST, false), "release move routing buttons");
+                SDL_UpdateGamepads(); input.snapshot();
+                auto pads = input.pads; auto identities = input.identities;
+                input.swap_players(8, 0); input.swap_players(0, 99);
+                check(input.pads == pads && input.identities == identities, "invalid move changed assignments");
+            }
+            auto joystick = SDL_GetGamepadJoystick(input.pads[0]);
+            check(SDL_GetNumGamepadTouchpads(input.pads[0]) == 1, "virtual touchpad capability");
+            input.ds_touch.enabled = true;
+            check(SDL_SetJoystickVirtualTouchpad(joystick, 0, 0, true, .5f, .5f, 1), "ignored touchpad contact");
+            input.resume_block = true;
+            SDL_UpdateGamepads(); input.snapshot();
+            check(!input.resume_block && !input.pointer.pressed, "touchpad contact affected DS input/resume");
+            input.ds_touch.enabled = false;
+            check(SDL_SetJoystickVirtualTouchpad(joystick, 0, 0, false, .5f, .5f, 0), "ignored touchpad lift");
+            SDL_UpdateGamepads(); input.snapshot();
+            check(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_SOUTH, true), "set south");
+            check(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_EAST, true), "set east");
+            check(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_DPAD_UP, true), "set up");
+            check(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX, -20000), "set axis");
+            check(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFT_TRIGGER, 32767), "set trigger");
+            SDL_UpdateGamepads();
+            input.snapshot();
+            check(input.state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B), "south -> B");
+            check(input.state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A), "east -> A");
+            check(input.state(0, RETRO_DEVICE_ANALOG, 0, 0) == -20000, "analog stick");
+            check(input.state(0, RETRO_DEVICE_ANALOG, 2, RETRO_DEVICE_ID_JOYPAD_L2) == 32767, "analog trigger");
+            check(input.state(99, RETRO_DEVICE_JOYPAD, 0, 0) == 0, "bounds");
+            check(input.state(0, RETRO_DEVICE_JOYPAD, 0, 999) == 0, "button bounds");
+            input.pointer = {123, -456, true, false};
+            check(input.state(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_X) == 123, "pointer X");
+            check(input.state(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_Y) == -456, "pointer Y");
+            check(input.state(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 1, "pointer press");
+            check(input.state(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_COUNT) == 1, "single pointer count");
+            check(input.state(1, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) == 0 &&
+                  input.state(0, RETRO_DEVICE_POINTER, 1, RETRO_DEVICE_ID_POINTER_PRESSED) == 0,
+                  "pointer port/index isolation");
+            input.release_keys();
+            check(!input.state(0, RETRO_DEVICE_POINTER, 0, RETRO_DEVICE_ID_POINTER_PRESSED) &&
+                  !input.state(0, RETRO_DEVICE_MOUSE, 0, RETRO_DEVICE_ID_MOUSE_LEFT), "pause did not release pointer");
+            input.pc98 = true; input.snapshot();
+            check(input.state(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_z), "PC98 Z");
+            check(input.state(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_x), "PC98 X");
+            check(input.state(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_KP8), "PC98 keypad");
+            input.resume_block = true; input.snapshot();
+            check(!input.state(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_z), "menu activation leaked into game");
+            input.pulse_key(RETROK_1); input.snapshot();
+            check(input.state(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_1), "on-screen keyboard pulse");
+            input.resume_block = false;
+            input.pc98 = false;
+            input.swap_players(0, 4); input.snapshot();
+            check(matches(lights[0], 4) && lights[0].player == 4, "P5 lightbar color/index");
+            check(input.state(4, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B), "P5 assignment");
+            check(!input.state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B), "old slot cleared");
+            input.removed(id);
+            check(!input.pads[4] && !input.buttons[4], "hot-unplug clears input");
+            SDL_DetachVirtualJoystick(id);
+            input.removed(second_id); SDL_DetachVirtualJoystick(second_id);
+        }
+        SDL_Quit();
+        std::cout << "All virtual-controller tests passed.\n";
+        return 0;
+    } catch (const std::exception& e) {
+        std::cerr << e.what() << '\n'; SDL_Quit(); return 1;
+    }
+}

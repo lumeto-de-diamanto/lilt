@@ -1,0 +1,159 @@
+#pragma once
+#include "storage.hpp"
+#include "pointer.hpp"
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_opengl.h>
+#include <libretro.h>
+#include <array>
+#include <atomic>
+#include <functional>
+#include <set>
+
+struct Video {
+    SDL_Window* window = nullptr;
+    SDL_GLContext frontend = nullptr, core = nullptr;
+    retro_hw_render_callback hw{};
+    GLuint texture = 0, framebuffer = 0, depth = 0;
+    GLuint presentation_program = 0, presentation_vao = 0;
+    std::array<GLint, 6> presentation_uniforms{};
+    unsigned texture_w = 0, texture_h = 0, width = 0, height = 0;
+    retro_pixel_format format = RETRO_PIXEL_FORMAT_0RGB1555;
+    unsigned rotation = 0;
+    bool hardware = false;
+    bool aspect_already_rotated = false;
+    std::string renderer;
+    explicit Video(Settings& settings, bool hidden = false);
+    ~Video();
+    bool request_hardware(retro_hw_render_callback& request);
+    void start_hardware(const retro_game_geometry& geometry);
+    void stop_hardware();
+    void begin_core();
+    void end_core();
+    void refresh(const void* data, unsigned w, unsigned h, size_t pitch);
+    void draw(const retro_game_geometry& geometry, bool linear);
+    void create_presentation();
+    void fullscreen(const std::string& display, bool enabled);
+    void clear_frame();
+};
+
+struct Input {
+    struct PlayerColor { const char* name; Uint8 r, g, b; };
+    static const PlayerColor& player_color(unsigned player);
+    std::array<SDL_Gamepad*, 8> pads{};
+    std::array<std::string, 8> identities{};
+    std::array<uint16_t, 8> buttons{};
+    std::array<std::array<int16_t, 16>, 8> button_strengths{};
+    std::array<std::array<int16_t, 6>, 8> axes{};
+    std::array<bool, RETROK_LAST> keys{};
+    std::array<bool, RETROK_LAST> previous_keys{};
+    std::array<unsigned, RETROK_LAST> key_pulses{};
+    retro_keyboard_callback keyboard{};
+    bool pc98 = false, resume_block = false;
+    float mouse_x = 0, mouse_y = 0;
+    SDL_MouseButtonFlags mouse_buttons = 0;
+    float absolute_x = 0, absolute_y = 0;
+    bool pointer_blocked = false;
+    PointerState pointer;
+    DsTouchLayout ds_touch;
+    const Settings* binding_settings = nullptr;
+    std::string binding_core;
+    static unsigned key_code(const std::string& key);
+    Input();
+    ~Input();
+    void added(SDL_JoystickID id);
+    void removed(SDL_JoystickID id);
+    void snapshot();
+    void apply_bindings(); // Transform one fresh raw snapshot, then publish keyboard transitions.
+    void update_pointer(SDL_Window* window, const retro_game_geometry& geometry, unsigned rotation,
+                        bool aspect_already_rotated = false);
+    int16_t state(unsigned port, unsigned device, unsigned index, unsigned id) const;
+    bool rumble(unsigned port, retro_rumble_effect effect, uint16_t strength);
+    void swap_players(unsigned a, unsigned b);
+    void leds();
+    void release_keys();
+    void pulse_key(unsigned key) { if (key < key_pulses.size()) key_pulses[key] = 3; }
+};
+
+struct Audio {
+    SDL_AudioStream* stream = nullptr;
+    int rate = 0;
+    bool muted = false;
+    uint64_t submitted = 0, overflows = 0;
+    ~Audio();
+    void open(double sample_rate);
+    void pause(bool paused);
+    size_t push(const int16_t* samples, size_t frames);
+    double queued_ms() const;
+};
+
+struct Option {
+    std::string key, title, description;
+    std::vector<std::string> values;
+    bool visible = true;
+    std::string category, default_value;
+    std::vector<std::string> labels;
+};
+
+struct OptionCategory { std::string key, title, description; };
+
+struct Core {
+    static Core* current; // libretro callbacks have no userdata; one core per process.
+    Settings& settings;
+    Video& video;
+    Input& input;
+    Audio audio;
+    void* handle = nullptr;
+    bool initialized = false, loaded = false, options_dirty = false, saves_valid = false;
+    std::atomic<bool> shutdown_requested{false};
+    retro_system_info info{};
+    retro_system_av_info av{};
+    retro_frame_time_callback frame_time{};
+    retro_audio_buffer_status_callback buffer_status{};
+    retro_core_options_update_display_callback display_callback{};
+    retro_disk_control_ext_callback disk{};
+    fs::path path, game;
+    std::string system_dir, save_dir, content_dir, core_path, game_path;
+    std::string message, callback_error;
+    std::vector<char> content;
+    std::vector<Option> options;
+    std::vector<OptionCategory> categories;
+    std::map<std::string, std::string> active_options;
+    bool updating_options = false;
+    bool controllers_dirty = false; // Apply topology changes before the next core frame.
+    std::map<unsigned, std::vector<std::pair<std::string, unsigned>>> controllers;
+    std::map<std::array<unsigned, 4>, std::string> input_descriptors;
+    std::set<unsigned> unsupported;
+    std::array<std::array<uint16_t, 2>, 8> rumble_strength{};
+    uint64_t frames = 0, video_frames = 0;
+    double core_ms = 0;
+    uint64_t last_frame_ns = 0;
+
+#define LILT_CORE_FUNCTIONS(X) \
+    X(retro_init) X(retro_deinit) X(retro_api_version) \
+    X(retro_set_environment) X(retro_set_video_refresh) X(retro_set_audio_sample) \
+    X(retro_set_audio_sample_batch) X(retro_set_input_poll) X(retro_set_input_state) \
+    X(retro_get_system_info) X(retro_get_system_av_info) X(retro_load_game) \
+    X(retro_unload_game) X(retro_run) X(retro_reset) X(retro_set_controller_port_device) \
+    X(retro_get_memory_data) X(retro_get_memory_size)
+#define LILT_DECLARE(name) decltype(&::name) name = nullptr;
+    LILT_CORE_FUNCTIONS(LILT_DECLARE)
+#undef LILT_DECLARE
+
+    Core(Settings& settings, Video& video, Input& input);
+    ~Core();
+    void load(const fs::path& core, const fs::path& content_path);
+    void unload();
+    void reset();
+    void run();
+    void configure_controllers();
+    void set_ps1_analog(unsigned port, bool enabled);
+    void save_memory(bool restore = false);
+    void change_option(const std::string& key, const std::string& value, bool per_game = false);
+    void refresh_options();
+    void poll_pointer();
+    std::string input_label(unsigned input) const;
+    void register_option(Option option, const char* default_value);
+    bool environment(unsigned command, void* data);
+    static bool environment_cb(unsigned command, void* data) noexcept;
+    static void log(retro_log_level level, const char* format, ...);
+};
