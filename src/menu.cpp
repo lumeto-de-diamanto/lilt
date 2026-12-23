@@ -152,9 +152,11 @@ bool Menu::has_discs() const {
 }
 
 void Menu::go(Page page, bool per_game, const std::string& category) {
+    auto breadcrumb = rows.empty() ? std::string{} : rows[selected_index()].label;
     history.push_back(location);
     location = {};
     location.page = page; location.per_game = per_game; location.category = category;
+    location.breadcrumb = std::move(breadcrumb);
     reveal_selection = true;
     dropdown.reset();
     try { rebuild(); }
@@ -163,6 +165,14 @@ void Menu::go(Page page, bool per_game, const std::string& category) {
         rebuild();
         throw;
     }
+}
+
+std::vector<std::string> Menu::breadcrumbs() const {
+    std::vector<std::string> result;
+    result.reserve(history.size() + 1);
+    for (const auto& frame : history) result.push_back(frame.breadcrumb);
+    result.push_back(location.breadcrumb);
+    return result;
 }
 
 void Menu::back() {
@@ -438,7 +448,7 @@ void Menu::rebuild() {
             break;
         }
         case Page::Controllers:
-            title = "Controllers"; trail = "Main menu / Controllers";
+            title = "Controllers";
             for (unsigned p = 0; p < input.pads.size(); ++p) {
                 Row row;
                 row.id = "player" + std::to_string(p); row.table = true; row.player = int(p);
@@ -483,7 +493,6 @@ void Menu::rebuild() {
             break;
         case Page::Settings:
             title = "Global settings";
-            trail = per_game ? "Per-game settings / Global settings" : "Main menu / Global settings";
             add_navigation("display", "Display", "Configure presentation and scaling.", Page::Display, per_game);
             if (!per_game) add_navigation("directories", "Directories", "Choose core, game and data locations.", Page::Directories);
             if (!per_game) add_navigation("keyboard-mapping", "Keyboard to RetroPad",
@@ -495,7 +504,6 @@ void Menu::rebuild() {
             break;
         case Page::Display: {
             title = "Display";
-            trail = per_game ? "Per-game settings / Global settings / Display" : "Global settings / Display";
             std::vector<Choice> displays{{"Primary display (SDL / compositor)", ""}};
             int count = 0; auto ids = SDL_GetDisplays(&count);
             for (int n = 0; n < count; ++n) {
@@ -517,7 +525,7 @@ void Menu::rebuild() {
             break;
         }
         case Page::Directories: {
-            title = "Directories"; trail = "Global settings / Directories";
+            title = "Directories";
             for (const auto& [key, label, path] : std::vector<std::tuple<std::string, std::string, fs::path>>{
                 {"cores", "Cores", settings.cores}, {"games", "Games", settings.browser_start()},
                 {"data", "Data", settings.next_data.empty() ? settings.root : settings.next_data},
@@ -537,7 +545,6 @@ void Menu::rebuild() {
                 location.directory_key == "games" ? "Games" : location.directory_key == "data" ? "Data" :
                 location.directory_key == "system" ? "Firmware" : "Saves" : "Start game";
             title = label + " - " + (location.directory.filename().empty() ? "/" : location.directory.filename().string());
-            trail = picker ? "Directories / " + label : "Start game";
             Row parent; parent.id = "parent"; parent.label = "<Parent directory>";
             parent.description = "Open the parent directory.";
             parent.action = [this] { browse(location.directory.parent_path()); };
@@ -602,7 +609,7 @@ void Menu::rebuild() {
             break;
         }
         case Page::Cores: {
-            title = "Choose core"; trail = "Start game / " + pending_game.filename().string();
+            title = "Choose core";
             auto suggestions = suggested_core(pending_game);
             auto rank = [&](const fs::path& path) -> size_t {
                 auto found = std::find(suggestions.begin(), suggestions.end(), lower(path.filename().string()));
@@ -630,7 +637,6 @@ void Menu::rebuild() {
         }
         case Page::Console: {
             title = system_name() + " settings";
-            trail = (per_game ? "Per-game settings / " : "Main menu / ") + title;
             add_system_options(per_game);
             add_navigation("input-mapping", "Input mapping", "Configure shared RetroPad bindings for this core.",
                            Page::InputMapping, per_game);
@@ -659,20 +665,17 @@ void Menu::rebuild() {
             bool keyboard = location.page == Page::KeyboardMapping;
             title = keyboard ? "Keyboard to RetroPad" : pc98_binding_core(lower(core.path.filename().string())) ?
                 "RetroPad to keyboard" : "RetroPad to core";
-            trail = keyboard ? "Global settings / Keyboard to RetroPad" :
-                (per_game ? "Per-game settings / " : "") + system_name() + " settings / Input mapping";
             for (unsigned source : binding_order) add_binding(source, keyboard, per_game);
             break;
         }
         case Page::Options:
             title = location.category.empty() ? "Options" : location.category;
             for (const auto& category : core.categories) if (category.key == location.category) title = category.title;
-            trail = (per_game ? "Per-game settings / " : "") + system_name() + " settings / " + title;
             for (const auto& option : core.options)
                 if (visible_option(option) && option.category == location.category) add_option(option, per_game);
             break;
         case Page::PerGame:
-            title = "Per-game settings"; trail = "Main menu / Per-game settings";
+            title = "Per-game settings";
             add_navigation("console", system_name() + " settings",
                            "Override emulation, controller modes and input mappings for this game.", Page::Console, true);
             add_navigation("general", "Global settings", "Override display settings for this game.", Page::Settings, true);
@@ -689,6 +692,11 @@ void Menu::rebuild() {
     }
     if (std::none_of(rows.begin(), rows.end(), [&](const auto& r) { return r.id == location.selected; }))
         location.selected = rows.empty() ? "" : rows.front().id;
+    if (location.breadcrumb.empty()) location.breadcrumb = single_line(title);
+    if (!history.empty()) for (const auto& label : breadcrumbs()) {
+        if (!trail.empty()) trail += " / ";
+        trail += label;
+    }
 }
 
 int Menu::selected_index() const {
@@ -1227,7 +1235,8 @@ Json Menu::diagnostics() const {
         lifetimes.push_back(notification.expires - now());
         notices.push_back({{"text", notification.text}, {"error", notification.error}, {"player", notification.player}});
     }
-    return {{"title", title}, {"rows", labels}, {"ids", ids}, {"values", values}, {"enabled", enabled}, {"players", players},
+    return {{"title", title}, {"trail", trail}, {"breadcrumbs", breadcrumbs()},
+            {"rows", labels}, {"ids", ids}, {"values", values}, {"enabled", enabled}, {"players", players},
             {"icons", icons}, {"dropdown_icons", choice_icons},
             {"layout", {{"scale", scale}, {"x_scale", layout.x_scale}, {"ox", ox}, {"oy", oy},
                         {"content_bottom", layout.bottom}, {"viewport_left", layout.left},

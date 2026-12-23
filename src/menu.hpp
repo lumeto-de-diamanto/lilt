@@ -31,7 +31,7 @@ private:
     struct Location {
         Page page = Page::Main;
         bool per_game = false;
-        std::string category, directory_key, selected;
+        std::string category, directory_key, selected, breadcrumb;
         fs::path directory;
         int scroll = 0;
     };
@@ -78,6 +78,7 @@ private:
     static std::string core_name(const fs::path&);
     std::string system_name() const;
     bool has_discs() const;
+    std::vector<std::string> breadcrumbs() const;
     void rebuild();
     void go(Page, bool per_game = false, const std::string& category = "");
     void back();

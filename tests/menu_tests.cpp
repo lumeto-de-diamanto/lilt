@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <fstream>
+#include <initializer_list>
 #include <iostream>
 #include <stdexcept>
 
@@ -86,7 +87,7 @@ struct Harness {
         for (bool focused : {false, false, true}) {
             window_focus(focused);
             auto after = state();
-            for (const char* key : {"title", "rows", "ids", "values", "enabled", "players", "layout", "selection",
+            for (const char* key : {"title", "trail", "breadcrumbs", "rows", "ids", "values", "enabled", "players", "layout", "selection",
                                    "scroll", "dropdown", "dropdown_selection", "dropdown_scroll", "dropdown_bounds", "dropdown_players",
                                    "icons", "dropdown_icons", "per_game"})
                 check(after[key] == before[key], std::string("focus changed paused menu ") + key);
@@ -97,6 +98,27 @@ struct Harness {
         }
     }
     Json state() const { return menu.diagnostics(); }
+    void breadcrumbs(std::initializer_list<std::string> labels) const {
+        auto current = state();
+        std::vector<std::string> expected(labels);
+        check(current["breadcrumbs"] == expected, "breadcrumb stack mismatch: " + current["breadcrumbs"].dump());
+        std::string trail;
+        if (expected.size() > 1) for (const auto& label : expected) {
+            if (!trail.empty()) trail += " / ";
+            trail += label;
+        }
+        check(current["trail"] == trail, "breadcrumb text mismatch: " + current["trail"].dump());
+        if (!trail.empty()) {
+            auto layout = MenuLayout::fit(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
+            ImDrawList mesh(ImGui::GetDrawListSharedData());
+            mesh._ResetForNewFrame(); mesh.PushTextureID(ImGui::GetIO().Fonts->TexID);
+            mesh.PushClipRect({layout.x(240), layout.y(77)}, {layout.x(1040), layout.y(96.6f)});
+            mesh.AddText(ImGui::GetIO().Fonts->Fonts[2], 11 * layout.scale,
+                         {layout.x(240), std::round(layout.y(79))},
+                         IM_COL32(147, 173, 185, 255), trail.c_str());
+            check(mesh.VtxBuffer.Size > 0 && has_mesh(mesh), "breadcrumb text was not drawn/clipped correctly");
+        }
+    }
     void mouse(float x, float y, bool down, float wheel = 0) {
         auto& io = ImGui::GetIO();
         auto layout = MenuLayout::fit(io.DisplaySize.x, io.DisplaySize.y);
@@ -560,6 +582,7 @@ int main(int argc, char** argv) {
         }
         check(menu_has_icon("check"), "missing bundled dropdown checkmark");
         check(h.state()["title"] == "Main menu" && h.state()["rows"].size() == 4, "no-game main menu");
+        h.breadcrumbs({"Main menu"});
         check(h.state()["icons"] == Json::array({"player-play", "device-gamepad-2", "settings", "power"}),
               "approved main menu mappings");
         h.semantic_icons();
@@ -583,14 +606,17 @@ int main(int argc, char** argv) {
         h.row_fill(240, IM_COL32(11, 38, 52, 215));
         h.row_fill(340, action_idle);
         h.click(600, 262); check(h.state()["title"] == "Controllers", "mouse controller navigation");
+        h.breadcrumbs({"Main menu", "Controllers"});
         h.centered(262, 190, 725, 44, ink, "Back row");
         h.arrow(190, MenuArrow::Left, IM_COL32(184, 203, 212, 255));
         h.row_fill(190, IM_COL32(48, 67, 77, 255)); // Back keeps its own treatment.
         h.player_table();
         h.centered(347, 278, 448, 35, muted, "controller name");
         h.click(600, 212); check(h.state()["title"] == "Main menu", "mouse back navigation");
+        h.breadcrumbs({"Main menu"});
         h.click(600, 312); h.click(600, 262);
         check(h.state()["title"] == "Display", "mouse display navigation");
+        h.breadcrumbs({"Main menu", "Global settings", "Display"});
         h.centered(600, 240, 392, 44, muted, "setting value");
         h.click(600, 362); check(!h.state()["dropdown"].empty(), "mouse dropdown activation");
         h.arrow(190, MenuArrow::Left, muted);
@@ -606,6 +632,7 @@ int main(int argc, char** argv) {
         h.choose("fps"); auto mouse_drop = h.dropdown_size();
         h.click(mouse_drop["x"].get<float>() + 20, mouse_drop["y"].get<float>() + 6 + 39 + 18);
         check(h.state()["dropdown"].empty() && !settings.fps, "snug dropdown mouse choice");
+        h.breadcrumbs({"Main menu", "Global settings", "Display"});
         h.main_menu(); h.hide_pointer();
         h.choose("settings"); h.choose("pause_on_controller_disconnect");
         check(h.state()["dropdown"] == Json::array({"On", "Off"}) && h.state()["dropdown_selection"] == 0,
@@ -622,6 +649,7 @@ int main(int argc, char** argv) {
         h.key(SDL_SCANCODE_DOWN); check(h.state()["selection"] == "start", "menu wrap downward");
         h.row_fill(340, action_idle);
         h.choose("settings"); h.choose("keyboard-mapping"); h.choose("keybinding:r_right");
+        h.breadcrumbs({"Main menu", "Global settings", "Keyboard to RetroPad"});
         h.key(SDL_SCANCODE_UP);
         check(h.state()["scroll"].get<int>() > 0 && h.state()["dropdown_scroll"].get<int>() > 0,
               "unloaded focus test needs scrolled menu and dropdown");
@@ -629,7 +657,30 @@ int main(int argc, char** argv) {
         h.key(SDL_SCANCODE_LEFT); h.choose("back");
         check(h.state()["title"] == "Global settings" && h.state()["selection"] == "keyboard-mapping",
               "unloaded focus lost parent navigation history");
+        h.breadcrumbs({"Main menu", "Global settings"});
         h.choose("back"); h.hide_pointer();
+        h.breadcrumbs({"Main menu"});
+        {
+            // A picker adds one menu frame. Traversing directories does not
+            // invent extra Back steps or alter the label of that frame.
+            h.choose("settings"); h.choose("directories");
+            h.breadcrumbs({"Main menu", "Global settings", "Directories"});
+            for (const auto& [key, label] : std::vector<std::pair<std::string, std::string>>{
+                     {"cores", "Cores"}, {"games", "Games"}, {"data", "Data"},
+                     {"system", "Firmware"}, {"saves", "Saves"}}) {
+                h.focus(key); auto before = h.state();
+                h.choose(key);
+                h.breadcrumbs({"Main menu", "Global settings", "Directories", label});
+                h.choose("parent");
+                h.breadcrumbs({"Main menu", "Global settings", "Directories", label});
+                h.choose("back");
+                h.breadcrumbs({"Main menu", "Global settings", "Directories"});
+                check(h.state()["selection"] == key && h.state()["scroll"] == before["scroll"],
+                      "picker Back lost directory selection/scroll");
+            }
+            h.choose("back"); h.breadcrumbs({"Main menu", "Global settings"});
+            h.choose("back"); h.breadcrumbs({"Main menu"});
+        }
         auto suggestion_directory = root / "suggested-cores";
         auto suggestion_games = root / "suggestion-games";
         fs::create_directories(suggestion_directory); fs::create_directories(suggestion_games);
@@ -663,6 +714,7 @@ int main(int argc, char** argv) {
         auto open_suggestions = [&](const std::string& file) {
             h.main_menu(); h.hide_pointer(); h.choose("start"); h.choose((suggestion_games / file).string());
             check(h.state()["title"] == "Choose core", "suggestion core picker");
+            h.breadcrumbs({"Main menu", "Start game", file});
         };
         auto verify_suggestions = [&](const std::vector<std::string>& suggested) {
             auto state = h.state();
@@ -724,6 +776,7 @@ int main(int argc, char** argv) {
             open_suggestions("Shared.iso"); preferences = settings.preferred_cores;
             h.choose(broken.string());
             check(!core.loaded && menu.menu && settings.preferred_cores == preferences, "failed manual choice changed remembered core");
+            h.breadcrumbs({"Main menu", "Start game", "Shared.iso"});
             check(fs::remove(broken), "remove test's broken core fixture");
             auto subset = root / "suggested-subset"; fs::create_directories(subset);
             fs::create_symlink(fs::absolute(argv[1]), subset / "picodrive_libretro.so");
@@ -745,6 +798,15 @@ int main(int argc, char** argv) {
             settings.cores = empty; open_suggestions("Shared.iso");
             check(h.state()["ids"] == Json::array({"back"}) && h.state()["selection"] == "back", "empty core folder lost Back");
             check(settings.preferred_cores == preferences, "fallback/missing core menu rewrote preferences");
+            // A failed page transition must roll back the breadcrumb frame too.
+            settings.cores = root / "missing-core-directory";
+            h.main_menu(); h.choose("start");
+            auto browser_trail = h.state()["trail"];
+            h.choose(shared.string());
+            h.breadcrumbs({"Main menu", "Start game"});
+            check(h.state()["trail"] == browser_trail && h.state()["selection"] == shared.string(),
+                  "failed core picker lost the browser frame/selection");
+            h.choose("back"); h.breadcrumbs({"Main menu"});
             settings = previous; settings.write(); h.main_menu(); h.hide_pointer();
         }
         SDL_VirtualJoystickDesc pad{}; SDL_INIT_INTERFACE(&pad);
@@ -772,7 +834,7 @@ int main(int argc, char** argv) {
         h.choose("player0"); h.key(SDL_SCANCODE_UP);
         auto open_move = h.state();
         h.battery(id, SDL_POWERSTATE_CHARGING, 55);
-        for (const char* key : {"title", "selection", "scroll", "dropdown", "dropdown_selection", "dropdown_scroll"})
+        for (const char* key : {"title", "trail", "breadcrumbs", "selection", "scroll", "dropdown", "dropdown_selection", "dropdown_scroll"})
             check(h.state()[key] == open_move[key], std::string("battery display update changed ") + key);
         h.key(SDL_SCANCODE_LEFT);
         power_reports[id] = {SDL_POWERSTATE_ON_BATTERY, 39};
@@ -986,6 +1048,12 @@ int main(int argc, char** argv) {
         }
         h.button(id, SDL_GAMEPAD_BUTTON_SOUTH);
         check(h.state()["title"] == "Start game - games", "one-button browser entry");
+        h.breadcrumbs({"Main menu", "Start game"});
+        h.choose((games / "Folder").string());
+        h.breadcrumbs({"Main menu", "Start game"});
+        check(h.state()["title"] == "Start game - Folder", "browser folder title");
+        h.choose("parent");
+        h.breadcrumbs({"Main menu", "Start game"});
         check(h.state()["rows"][0] == "Back", "browser back row");
         auto browser_state = h.state();
         check(std::find(browser_state["ids"].begin(), browser_state["ids"].end(), Json((games / "hidden.bin").string())) ==
@@ -999,11 +1067,15 @@ int main(int argc, char** argv) {
         h.hide_pointer();
         h.choose((games / "Other9.menu").string());
         check(h.state()["title"] == "Choose core", "core selection screen");
+        h.breadcrumbs({"Main menu", "Start game", "Other9.menu"});
         h.choose("back"); check(h.state()["scroll"].get<int>() > 0, "browser scrolling/history");
+        h.breadcrumbs({"Main menu", "Start game"});
         h.choose(game.string()); check(h.state()["selection"] == fixture.string(), "preferred core preselection");
+        h.breadcrumbs({"Main menu", "Start game", "Alpha.menu"});
         h.button(id, SDL_GAMEPAD_BUTTON_SOUTH);
         check(core.loaded && !menu.menu, "one-button core launch");
         core.run(); h.main_menu();
+        h.breadcrumbs({"Main menu"});
         check(h.state()["rows"].size() == 8 && h.state()["ids"][1] == "reset", "loaded main menu/reset row");
         check(h.state()["ids"] == Json::array({"resume", "reset", "stop", "console", "pergame", "controllers", "settings", "quit"}),
               "main menu did not replace both settings entries with one");
@@ -1044,7 +1116,7 @@ int main(int argc, char** argv) {
             auto before = h.state(); auto profiles = settings.profiles;
             h.battery(id, SDL_POWERSTATE_ON_BATTERY, 20);
             auto after = h.state();
-            for (const char* key : {"title", "selection", "scroll", "dropdown", "dropdown_selection", "dropdown_scroll"})
+            for (const char* key : {"title", "trail", "breadcrumbs", "selection", "scroll", "dropdown", "dropdown_selection", "dropdown_scroll"})
                 check(before[key] == after[key], std::string("battery alert changed menu ") + key);
             check(settings.profiles == profiles && after["notifications"] == before["notifications"].get<unsigned>() + 1,
                   "battery alert changed preferences or did not show");
@@ -1120,7 +1192,7 @@ int main(int argc, char** argv) {
                 h.choose("binding:r_right"); h.key(SDL_SCANCODE_UP);
                 auto before = h.state();
                 check(SDL_DetachVirtualJoystick(second), "detach while already paused"); h.frame();
-                for (const char* key : {"title", "selection", "scroll", "dropdown", "dropdown_selection",
+                for (const char* key : {"title", "trail", "breadcrumbs", "selection", "scroll", "dropdown", "dropdown_selection",
                                        "dropdown_scroll", "dropdown_bounds", "per_game"})
                     check(h.state()[key] == before[key], std::string("paused unplug changed ") + key);
                 check(menu.menu && core.audio.muted && core.frames == frames &&
@@ -1252,6 +1324,7 @@ int main(int argc, char** argv) {
             h.main_menu();
         }
         h.choose("console"); check(h.state()["rows"].size() == 7, "combined console rows");
+        h.breadcrumbs({"Main menu", "PlayStation settings"});
         check(h.state()["title"] == "PlayStation settings" &&
               h.state()["ids"] == Json::array({"back", "ps1_controller_0", "ps1_controller_1", "input-mapping",
                                              "category:display", "category:extras", "disc"}),
@@ -1262,8 +1335,9 @@ int main(int argc, char** argv) {
             auto profiles = settings.profiles; auto preferences = settings.options;
             // Native category keys need their own IDs now that they share a
             // page with direct controls, input mapping and the disc selector.
-            for (const char* key : {"input-mapping", "disc", "invisible"}) {
-                core.categories.push_back({key, std::string("Native ") + key, "A core-provided category."});
+            for (const char* key : {"input-mapping", "disc", "invisible", "slash-category"}) {
+                auto label = std::string(key) == "slash-category" ? "Native / Renderer" : std::string("Native ") + key;
+                core.categories.push_back({key, label, "A core-provided category."});
                 auto option = original_options.front(); option.category = key; option.visible = std::string(key) != "invisible";
                 core.options.push_back(option);
             }
@@ -1280,8 +1354,12 @@ int main(int argc, char** argv) {
             h.key(SDL_SCANCODE_LEFT);
             h.choose("category:input-mapping");
             check(h.state()["title"] == "Native input-mapping", "native category collided with mapping editor");
+            h.breadcrumbs({"Main menu", "PlayStation settings", "Native input-mapping"});
+            h.choose("back"); h.choose("category:slash-category");
+            h.breadcrumbs({"Main menu", "PlayStation settings", "Native / Renderer"});
             h.choose("back"); h.choose("category:");
             check(h.state()["title"] == "Options", "uncategorized option fallback lost");
+            h.breadcrumbs({"Main menu", "PlayStation settings", "Options"});
             h.choose("fixture_color"); h.key(SDL_SCANCODE_LEFT);
             h.semantic_icons();
             check(h.state()["icons"][1] == "adjustments", "unreviewed native option lost neutral fallback");
@@ -1301,6 +1379,7 @@ int main(int argc, char** argv) {
                   core.input_label(19) == "Fixture horizontal · Right", "core descriptor retention");
             h.choose("input-mapping");
             check(h.state()["rows"].size() == 25 && h.state()["rows"][1] == "North", "RetroPad input inventory/order");
+            h.breadcrumbs({"Main menu", "PlayStation settings", "Input mapping"});
             check(h.state()["icons"][1] == "input:north", "input glyph must follow physical source, not core label");
             h.semantic_icons();
             h.choose("binding:south"); h.dropdown_size();
@@ -1315,6 +1394,7 @@ int main(int argc, char** argv) {
                   h.state()["notifications"].get<unsigned>() == notices + 1, "binding write failure did not roll back non-modally");
             settings.config = config;
             h.main_menu(); h.choose("pergame"); h.choose("console"); h.choose("input-mapping");
+            h.breadcrumbs({"Main menu", "Per-game settings", "PlayStation settings", "Input mapping"});
             h.choose("binding:south"); h.choice("Unmapped");
             check(settings.core_binding(core_id, 0) == "none" &&
                   settings.core_binding(core_id, 0, false) == "east", "game Unmapped leaked globally");
@@ -1346,6 +1426,7 @@ int main(int argc, char** argv) {
             settings.write(); h.main_menu(); h.choose("console");
         }
         h.choose("category:display"); h.choose("fixture_color");
+        h.breadcrumbs({"Main menu", "PlayStation settings", "Display Settings"});
         check(h.state()["dropdown"] == Json::array({"Red", "Green"}), "friendly core value labels");
         h.key(SDL_SCANCODE_DOWN); h.key(SDL_SCANCODE_LEFT);
         check(settings.options.at("fixture_color") == "red" && h.state()["dropdown"].empty(), "left-to-collapse changed value");
@@ -1397,12 +1478,14 @@ int main(int argc, char** argv) {
         h.choose("back"); h.choose("category:extras"); h.choose("fixture_extra_21");
         h.key(SDL_SCANCODE_LEFT); check(h.state()["scroll"].get<int>() > 0, "core-option scrolling");
         h.main_menu(); h.choose("pergame"); h.choose("general"); h.choose("display"); h.choose("fps");
+        h.breadcrumbs({"Main menu", "Per-game settings", "Global settings", "Display"});
         check(h.state()["dropdown"][0] == "Default (Off)", "per-game default label");
         check(h.dropdown_size()["width"].get<float>() > short_drop["width"].get<float>(),
               "Default label omitted from dropdown sizing");
         h.choice("On");
         check(settings.value("fps") == true && !settings.fps, "per-game FPS leaked to general");
         h.main_menu(); h.choose("pergame"); h.choose("console"); h.choose("category:display"); h.choose("fixture_color");
+        h.breadcrumbs({"Main menu", "Per-game settings", "PlayStation settings", "Display Settings"});
         check(h.state()["dropdown"][0] == "Default (Green)", "default does not show current general option");
         h.choice("Red"); core.run();
         check(ram[14] == 0 && settings.options.at("fixture_color") == "green", "per-game core value isolation");
@@ -1467,6 +1550,7 @@ int main(int argc, char** argv) {
         }
         h.main_menu(); h.choose("stop");
         check(!core.loaded && settings.active_game.empty() && !settings.value("fps").get<bool>(), "stop did not restore general settings");
+        h.breadcrumbs({"Main menu"});
         Settings saved(anchor); saved.activate_game(game);
         check(saved.value("fps") == true && saved.option_value("fixture_color") == "red", "profile persisted incorrectly");
         core.load(fixture, game); core.run();
@@ -1477,6 +1561,7 @@ int main(int argc, char** argv) {
         check(ram[14] == 1 && !settings.overridden("fixture_color", true), "core inheritance reset");
         h.main_menu(); h.choose("stop");
         h.choose("settings"); h.choose("directories"); h.choose("data");
+        h.breadcrumbs({"Main menu", "Global settings", "Directories", "Data"});
         h.choose("parent"); h.choose((root / "another-data").string());
         h.focus("select-directory");
         h.arrow(190, MenuArrow::Left, muted);
@@ -1487,6 +1572,7 @@ int main(int argc, char** argv) {
         h.focus("parent"); h.row_fill(290, action_idle); h.row_fill(240, IM_COL32(21, 68, 78, 255));
         h.focus("select-directory");
         h.choose("select-directory");
+        h.breadcrumbs({"Main menu", "Global settings", "Directories"});
         check(settings.root == anchor && settings.next_data == root / "another-data", "data directory applied before restart");
         Settings redirected(anchor); check(redirected.root == root / "another-data", "data directory did not apply next launch");
         h.main_menu();
@@ -1617,9 +1703,11 @@ int main(int argc, char** argv) {
                 if (w < hgt) {
                     check(h.state()["layout"]["content_bottom"].get<float>() > 900, "portrait list height not expanded");
                     h.click(600, 262); check(h.state()["title"] == "Controllers", "portrait mouse navigation");
+                    h.breadcrumbs({"Main menu", "Controllers"});
                     h.player_table();
                     shot("controllers");
                     h.click(600, 212); check(h.state()["title"] == "Main menu", "portrait Back hit-testing");
+                    h.breadcrumbs({"Main menu"});
                     h.click(600, 312); h.click(600, 262); h.click(600, 362);
                     check(!h.state()["dropdown"].empty(), "portrait dropdown activation");
                     h.dropdown_size();
@@ -1694,6 +1782,7 @@ int main(int argc, char** argv) {
                   "PC-98 combined page inherited PlayStation controls or naming");
             h.choose("input-mapping");
             check(h.state()["title"] == "RetroPad to keyboard", "PC98 mapping editor mode");
+            h.breadcrumbs({"Main menu", "PC-98 settings", "Input mapping"});
             h.choose("binding:up");
             check(h.state()["dropdown"][0] == "Default (Keypad 8)", "PC98 keypad movement default");
             auto choices = h.state()["dropdown"];
