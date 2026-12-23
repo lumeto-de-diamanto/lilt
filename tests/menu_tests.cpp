@@ -1,4 +1,5 @@
 #include "menu.hpp"
+#include "menu_palette.hpp"
 #include "cursor.hpp"
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_opengl3.h>
@@ -202,7 +203,7 @@ struct Harness {
                 expected._ResetForNewFrame(); expected.PushClipRectFullScreen(); expected.PushTextureID(io.Fonts->TexID);
                 draw_menu_icon(&expected, icon, {layout.x(x + 18), layout.y(ry + 9.5f)}, 18 * layout.scale,
                                index == current["dropdown_selection"].get<int>() ?
-                               IM_COL32(114, 225, 203, 255) : IM_COL32(229, 240, 244, 255));
+                               MenuPalette::accent : IM_COL32(229, 240, 244, 255));
                 check(has_mesh(expected), "missing dropdown glyph: " + icon);
             }
             if (player < 0) continue;
@@ -215,7 +216,7 @@ struct Harness {
             auto label = current["dropdown"][index].get<std::string>();
             label_mesh.AddText(io.FontDefault, 14 * layout.scale,
                 {layout.x(text_x), std::round(layout.y(ry + 11.5f))},
-                index == current["dropdown_selection"].get<int>() ? IM_COL32(114, 225, 203, 255) : IM_COL32(229, 240, 244, 255),
+                index == current["dropdown_selection"].get<int>() ? MenuPalette::accent : IM_COL32(229, 240, 244, 255),
                 label.c_str());
             check(has_mesh(label_mesh), "Move player label is not correctly positioned beside its indicator");
         }
@@ -257,7 +258,7 @@ struct Harness {
             expected.PushTextureID(ImGui::GetIO().Fonts->TexID);
             bool focused = current["ids"][n] == current["selection"];
             ImU32 color = focused && current["enabled"][n].get<bool>() ?
-                IM_COL32(114, 225, 203, 255) : IM_COL32(147, 173, 185, 255);
+                MenuPalette::accent : IM_COL32(147, 173, 185, 255);
             draw_menu_icon(&expected, icon, {layout.x(262) + 2*layout.scale, layout.y(y + 12)},
                            20*layout.scale, color);
             check(has_mesh(expected), "missing/incorrect semantic row vector: " + icon);
@@ -269,7 +270,7 @@ struct Harness {
         expected._ResetForNewFrame(); expected.PushClipRectFullScreen();
         expected.PushTextureID(ImGui::GetIO().Fonts->TexID);
         draw_menu_icon(&expected, "check", {layout.x(x) - 8 * layout.scale, layout.y(y) - 8 * layout.scale},
-                       16 * layout.scale, IM_COL32(114, 225, 203, 255));
+                       16 * layout.scale, MenuPalette::accent);
         check(expected.VtxBuffer.Size > 0 && has_mesh(expected), "missing/misaligned vector dropdown checkmark");
     }
     void badge(float x, float y, float height, unsigned player, float size, bool present = true, bool with_label = true) {
@@ -360,9 +361,9 @@ struct Harness {
             battery_cell(p, power, percent);
             check(state()["enabled"][p + 1] == connected, "Move is not available for every connected player");
             bool focused = state()["selection"] == "player" + std::to_string(p);
-            if (connected) centered(965, 281 + 38 * p, 38, 29, focused ? IM_COL32(114, 225, 203, 255) :
+            if (connected) centered(965, 281 + 38 * p, 38, 29, focused ? MenuPalette::accent :
                                    IM_COL32(229, 240, 244, 255), "Move button");
-            arrow(278 + 38 * p, MenuArrow::Down, focused ? IM_COL32(114, 225, 203, 255) :
+            arrow(278 + 38 * p, MenuArrow::Down, focused ? MenuPalette::accent :
                   IM_COL32(147, 173, 185, 255), connected, 35);
         }
         const auto& io = ImGui::GetIO();
@@ -589,27 +590,32 @@ int main(int argc, char** argv) {
         auto unloaded_ids = h.state()["ids"];
         check(std::find(unloaded_ids.begin(), unloaded_ids.end(), Json("reset")) == unloaded_ids.end(),
               "reset offered without a loaded game");
+        using Role = MenuPalette::Role;
         constexpr ImU32 ink = IM_COL32(229, 240, 244, 255), muted = IM_COL32(147, 173, 185, 255),
-                        teal = IM_COL32(114, 225, 203, 255),
-                        action_idle = IM_COL32(28, 57, 70, 215), action_focus = IM_COL32(38, 87, 96, 255);
+                         highlight = MenuPalette::accent,
+                         action_idle = MenuPalette::row(Role::Action, false),
+                         action_focus = MenuPalette::row(Role::Action, true),
+                         nav_idle = MenuPalette::row(Role::Navigation, false),
+                         nav_focus = MenuPalette::row(Role::Navigation, true);
         float icon_prefix = 36 / MenuLayout::fit(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y).x_scale;
         h.centered(262 + icon_prefix, 190, 725 - icon_prefix, 44, ink, "focused main row");
         h.centered(262 + icon_prefix, 240, 725 - icon_prefix, 44, ink, "unfocused main row");
-        h.arrow(190, MenuArrow::Right, teal);
+        h.arrow(190, MenuArrow::Right, highlight);
         h.arrow(240, MenuArrow::Right, muted);
         h.arrow(340, MenuArrow::Right, muted, false); // Quit is an action.
         h.centered(1040, 24, 190, 41, ink, "game status");
         h.description("Start a game from your games directory.");
-        h.fill(IM_COL32(21, 68, 78, 255), "focused row");
-        h.fill(IM_COL32(11, 38, 52, 215), "unfocused row");
-        h.row_fill(190, IM_COL32(21, 68, 78, 255)); // Start navigates; it is not an immediate action.
-        h.row_fill(240, IM_COL32(11, 38, 52, 215));
+        h.fill(nav_focus, "focused row");
+        h.fill(nav_idle, "unfocused row");
+        h.row_fill(190, nav_focus); // Start navigates; it is not an immediate action.
+        h.row_fill(240, nav_idle);
         h.row_fill(340, action_idle);
         h.click(600, 262); check(h.state()["title"] == "Controllers", "mouse controller navigation");
         h.breadcrumbs({"Main menu", "Controllers"});
         h.centered(262, 190, 725, 44, ink, "Back row");
         h.arrow(190, MenuArrow::Left, IM_COL32(184, 203, 212, 255));
-        h.row_fill(190, IM_COL32(48, 67, 77, 255)); // Back keeps its own treatment.
+        h.row_fill(190, MenuPalette::row(Role::Back, true)); // Back keeps its own treatment.
+        h.fill(MenuPalette::row(Role::Disabled, false), "disconnected controller");
         h.player_table();
         h.centered(347, 278, 448, 35, muted, "controller name");
         h.click(600, 212); check(h.state()["title"] == "Main menu", "mouse back navigation");
@@ -618,15 +624,19 @@ int main(int argc, char** argv) {
         check(h.state()["title"] == "Display", "mouse display navigation");
         h.breadcrumbs({"Main menu", "Global settings", "Display"});
         h.centered(600, 240, 392, 44, muted, "setting value");
+        h.row_fill(240, MenuPalette::row(Role::Setting, false));
         h.click(600, 362); check(!h.state()["dropdown"].empty(), "mouse dropdown activation");
         h.arrow(190, MenuArrow::Left, muted);
-        h.arrow(340, MenuArrow::Down, teal);
+        h.arrow(340, MenuArrow::Down, highlight);
         auto short_drop = h.dropdown_size();
         check(short_drop["width"].get<float>() < 150, "short dropdown retained excessive empty width");
         h.centered(short_drop["x"].get<float>() + 18, 432, short_drop["width"].get<float>() - 65,
-                   37, teal, "selected dropdown choice");
+                   37, highlight, "selected dropdown choice");
         h.dropdown_checkmark(short_drop["x"].get<float>() + short_drop["width"].get<float>() - 18, 432 + 18.5f);
-        h.fill(IM_COL32(18, 48, 61, 235), "dropdown");
+        h.fill(MenuPalette::popup, "dropdown");
+        h.fill(MenuPalette::popup_focus, "focused dropdown choice");
+        h.fill(MenuPalette::popup_border, "dropdown border");
+        h.row_fill(340, MenuPalette::row(Role::Setting, true));
         h.click(800, 432); check(h.state()["dropdown"].empty() && !settings.fps,
                                  "old dropdown area still intercepted clicks");
         h.choose("fps"); auto mouse_drop = h.dropdown_size();
@@ -1079,16 +1089,16 @@ int main(int argc, char** argv) {
         check(h.state()["rows"].size() == 8 && h.state()["ids"][1] == "reset", "loaded main menu/reset row");
         check(h.state()["ids"] == Json::array({"resume", "reset", "stop", "console", "pergame", "controllers", "settings", "quit"}),
               "main menu did not replace both settings entries with one");
-        h.arrow(190, MenuArrow::Right, teal, false); // Resume.
+        h.arrow(190, MenuArrow::Right, highlight, false); // Resume.
         h.arrow(240, MenuArrow::Right, muted, false); // Reset.
         h.arrow(290, MenuArrow::Right, muted, false); // Stop.
         h.arrow(340, MenuArrow::Right, muted); // Combined console settings.
         h.row_fill(190, action_focus);
         for (float y : {240.f, 290.f, 540.f}) h.row_fill(y, action_idle);
-        h.row_fill(340, IM_COL32(11, 38, 52, 215));
+        h.row_fill(340, nav_idle);
         h.focus("reset"); h.row_fill(240, action_focus); h.row_fill(190, action_idle);
         h.focus("stop"); h.row_fill(290, action_focus);
-        h.focus("console"); h.row_fill(340, IM_COL32(21, 68, 78, 255));
+        h.focus("console"); h.row_fill(340, nav_focus);
         for (float y : {190.f, 240.f, 290.f, 540.f}) h.row_fill(y, action_idle);
         h.focus("resume");
         check(settings.preferred_cores.at(Settings::game_identity(game)) == fixture.string(), "remembered core");
@@ -1538,6 +1548,7 @@ int main(int argc, char** argv) {
               "empty ForceAnalog category remained visible");
         h.main_menu(); h.choose("settings"); h.choose("directories");
         auto locked = h.state(); check(!locked["enabled"][1].get<bool>(), "directory change allowed during game");
+        h.row_fill(240, MenuPalette::row(Role::Disabled, false));
         h.main_menu(); h.choose("controllers");
         check(h.state()["rows"][0] == "Back" && h.state()["rows"].size() == 9, "controller table/back layout");
         h.player_table();
@@ -1566,10 +1577,10 @@ int main(int argc, char** argv) {
         h.focus("select-directory");
         h.arrow(190, MenuArrow::Left, muted);
         h.arrow(240, MenuArrow::Right, muted);
-        h.arrow(290, MenuArrow::Right, teal, false);
+        h.arrow(290, MenuArrow::Right, highlight, false);
         h.row_fill(290, action_focus);
-        h.row_fill(240, IM_COL32(11, 38, 52, 215));
-        h.focus("parent"); h.row_fill(290, action_idle); h.row_fill(240, IM_COL32(21, 68, 78, 255));
+        h.row_fill(240, nav_idle);
+        h.focus("parent"); h.row_fill(290, action_idle); h.row_fill(240, nav_focus);
         h.focus("select-directory");
         h.choose("select-directory");
         h.breadcrumbs({"Main menu", "Global settings", "Directories"});
@@ -1577,6 +1588,8 @@ int main(int argc, char** argv) {
         Settings redirected(anchor); check(redirected.root == root / "another-data", "data directory did not apply next launch");
         h.main_menu();
         menu.notify("Disc image is missing.", true); h.frame();
+        h.fill(MenuPalette::error, "error notification");
+        h.fill(MenuPalette::error_border, "error notification border");
         {
             auto layout = MenuLayout::fit(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
             h.centered(layout.left + 50, layout.viewport_bottom - 70, 250, 44, ink, "error notification", true);
@@ -1584,6 +1597,8 @@ int main(int argc, char** argv) {
         check(h.state()["notification_remaining"].back().get<double>() > 7, "error duration");
         check(h.state()["title"] == "Main menu", "notification changed menu focus");
         menu.notify("Player 1 in plain text is not a badge."); h.frame(); h.notification_badges();
+        h.fill(MenuPalette::notice, "notification");
+        h.fill(MenuPalette::notice_border, "notification border");
         check(h.state()["notification_details"].back()["player"] == -1, "notification body was parsed as a player");
         menu.notify("Invalid player metadata.", false, 99); h.frame(); h.notification_badges();
         check(h.state()["notification_details"].back()["player"] == -1, "invalid player metadata was accepted");
@@ -1618,7 +1633,7 @@ int main(int argc, char** argv) {
                 float prefix = 36 / MenuLayout::fit(float(w), float(hgt)).x_scale;
                 h.centered(262 + prefix, 190, 725 - prefix, 44, ink, "scaled main row");
                 h.semantic_icons();
-                h.arrow(190, MenuArrow::Right, teal);
+                h.arrow(190, MenuArrow::Right, highlight);
                 h.description("Start a game from your games directory.");
                 auto layout = MenuLayout::fit(ImGui::GetIO().DisplaySize.x, ImGui::GetIO().DisplaySize.y);
                 h.centered(layout.right - 240, 24, 190, 41, ink, "screen-anchored game status");
@@ -1629,7 +1644,15 @@ int main(int argc, char** argv) {
                 check(corner[2] > 20, "resized UI did not cover its native framebuffer");
                 std::string resolution = std::to_string(w) + "x" + std::to_string(hgt);
                 auto shot = [&](const std::string& name) {
-                    if (argc == 3) h.shot(fs::path(argv[2]) / (name + "-" + resolution + ".ppm"));
+                    if (argc != 3) return;
+                    // Keep the resolution gallery unobscured by notices from
+                    // earlier hotplug tests, retaining simulated DPI settings.
+                    auto size = ImGui::GetIO().DisplaySize, density = ImGui::GetIO().DisplayFramebufferScale;
+                    h.frame([&] {
+                        ImGui::GetIO().DisplaySize = size;
+                        ImGui::GetIO().DisplayFramebufferScale = density;
+                    }, false);
+                    h.shot(fs::path(argv[2]) / (name + "-" + resolution + ".ppm"));
                 };
                 shot("main");
                 h.choose("controllers"); h.player_table(); shot("controller-badges");
@@ -1660,7 +1683,7 @@ int main(int argc, char** argv) {
                 core.load(fixture, game); core.run();
                 h.main_menu(); h.hide_pointer(); h.focus("console");
                 for (float y : {190.f, 240.f, 290.f, 540.f}) h.row_fill(y, action_idle);
-                h.row_fill(340, IM_COL32(21, 68, 78, 255));
+                h.row_fill(340, nav_focus);
                 shot("action-rows");
                 auto option = std::find_if(core.options.begin(), core.options.end(),
                     [](const auto& o) { return o.key == "fixture_resolution"; });
@@ -1696,7 +1719,7 @@ int main(int argc, char** argv) {
                 h.dropdown_size(); shot("keyboard-input-mapping"); h.key(SDL_SCANCODE_LEFT);
                 h.main_menu(); h.hide_pointer(); h.choose("settings"); h.choose("display"); h.choose("fps");
                 h.arrow(190, MenuArrow::Left, muted);
-                h.arrow(340, MenuArrow::Down, teal);
+                h.arrow(340, MenuArrow::Down, highlight);
                 h.dropdown_size(); shot("dropdown-short"); h.key(SDL_SCANCODE_LEFT);
                 h.choose("display"); h.dropdown_size(); shot("dropdown-monitor"); h.key(SDL_SCANCODE_LEFT);
                 h.main_menu(); h.hide_pointer();

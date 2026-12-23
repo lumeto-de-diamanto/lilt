@@ -1,5 +1,6 @@
 #include "menu.hpp"
 #include "menu_fonts.hpp"
+#include "menu_palette.hpp"
 #include "description_ticker.hpp"
 #include <imgui_impl_opengl3.h>
 #include <imgui_impl_sdl3.h>
@@ -12,9 +13,8 @@
 
 namespace {
 constexpr ImU32 ink = IM_COL32(229, 240, 244, 255), muted = IM_COL32(147, 173, 185, 255),
-                teal = IM_COL32(114, 225, 203, 255);
-constexpr unsigned surface_alpha = 215;
-constexpr unsigned popup_alpha = 235; // Suppress underlying labels without hiding snow completely.
+                highlight = MenuPalette::accent;
+using MenuPalette::surface_alpha;
 // Readable screen swatches, not hardware LED bytes. Keep all player badges on
 // the same palette without changing the actual controller lightbar output.
 constexpr std::array<ImU32, 8> player_previews{
@@ -999,27 +999,22 @@ void Menu::draw_row(ImDrawList* d, const Row& row, float y, bool focused) {
     const bool immediate = !row.table && !row.back && row.choices.empty() &&
         (row.id == "resume" || row.id == "reset" || row.id == "stop" ||
          row.id == "quit" || row.id == "select-directory");
-    ImU32 accent = row.back ? IM_COL32(184, 203, 212, 255) : teal;
-    ImU32 fill = row.back ? (focused ? IM_COL32(48, 67, 77, 255) : IM_COL32(27, 39, 49, surface_alpha)) :
-        (focused ? IM_COL32(21, 68, 78, 255) : IM_COL32(11, 38, 52, surface_alpha));
-    // The same classification controls both brightness and arrow suppression.
-    // Keep disabled rows subdued and preserve the existing focus/alpha contrast.
-    if (immediate && row.enabled)
-        fill = focused ? IM_COL32(38, 87, 96, 255) : IM_COL32(28, 57, 70, surface_alpha);
+    ImU32 accent = row.back ? IM_COL32(184, 203, 212, 255) : highlight;
+    using Role = MenuPalette::Role;
+    // Reuse the immediate-action classification for both color and chevrons.
+    auto role = !row.enabled ? Role::Disabled : row.back ? Role::Back :
+        immediate ? Role::Action : row.table || !row.choices.empty() ? Role::Setting : Role::Navigation;
+    ImU32 fill = MenuPalette::row(role, focused);
     rect(d, 240, y, 800, height, fill, row.table ? 5 : 8);
-    if (focused) {
-        //d->AddRect(point(240, y), point(1040, y + height), accent, 8 * scale, 0, scale);
-        //if (!row.table) rect(d, 240, y + 10, 3, height - 20, accent, 1);
-    }
     if (row.table) {
         player_badge(d, 255, y, height, unsigned(row.player), 14);
         boxed_text(d, 347, y, 448, height, row.label, 13, input.pads[row.player] ? ink : muted);
         battery_status(d, y, unsigned(row.player));
         if (row.enabled) {
             rect(d, 946, y + 3, 82, 29,
-                 focused ? IM_COL32(35, 86, 82, surface_alpha) : IM_COL32(24, 52, 67, surface_alpha), 5);
-            boxed_text(d, 965, y + 3, 38, 29, "Move", 12, focused ? teal : ink);
-            arrow(d, y, height, MenuArrow::Down, focused ? teal : muted);
+                 focused ? MenuPalette::move_focus : MenuPalette::move, 5);
+            boxed_text(d, 965, y + 3, 38, 29, "Move", 12, focused ? highlight : ink);
+            arrow(d, y, height, MenuArrow::Down, focused ? highlight : muted);
         }
         return;
     }
@@ -1032,7 +1027,7 @@ void Menu::draw_row(ImDrawList* d, const Row& row, float y, bool focused) {
         // Fixed screen-space slot/gap: portrait must not squash the artwork.
         auto origin = point(label_x, y + (height - 20) / 2);
         origin.x += 2 * scale;
-        draw_menu_icon(d, row.icon, origin, 20 * scale, row.enabled && focused ? teal : muted);
+        draw_menu_icon(d, row.icon, origin, 20 * scale, row.enabled && focused ? highlight : muted);
         float prefix_width = 36 / layout.x_scale;
         label_x += prefix_width; label_width -= prefix_width;
     }
@@ -1057,8 +1052,8 @@ void Menu::scrollbar(ImDrawList* d, float x, float top, float bottom, int visibl
     if (total <= visible) return;
     float height = bottom - top, thumb = std::max(22.f, height * visible / total);
     float position = top + (height - thumb) * scroll / (total - visible);
-    rect(d, x, top, 5, height, IM_COL32(23, 54, 76, 255), 2);
-    rect(d, x, position, 5, thumb, IM_COL32(115, 170, 180, 255), 2);
+    rect(d, x, top, 5, height, MenuPalette::scroll_track, 2);
+    rect(d, x, position, 5, thumb, MenuPalette::scroll_thumb, 2);
     if (ImGui::IsMouseClicked(0) && hit(x - 5, top, 15, height)) dragging = id;
     if (dragging == id) {
         if (!ImGui::IsMouseDown(0)) dragging = 0;
@@ -1157,9 +1152,9 @@ void Menu::draw() {
         }
         if (hit(x, y, w, height) && io.MouseWheel != 0)
             drop.scroll = std::clamp(drop.scroll - int(io.MouseWheel * 3), 0, count - count_visible);
-        rect(d, x + 5, y + 7, w, height, IM_COL32(5, 17, 27, 32), 10);
-        rect(d, x, y, w, height, IM_COL32(18, 48, 61, popup_alpha), 10);
-        d->AddRect(point(x, y), point(x + w, y + height), IM_COL32(67, 102, 117, 255), 10 * scale);
+        rect(d, x + 5, y + 7, w, height, MenuPalette::popup_shadow, 10);
+        rect(d, x, y, w, height, MenuPalette::popup, 10);
+        d->AddRect(point(x, y), point(x + w, y + height), MenuPalette::popup_border, 10 * scale);
         bool choose = false;
         for (int n = 0; n < count_visible; ++n) {
             int index = n + drop.scroll;
@@ -1168,20 +1163,20 @@ void Menu::draw() {
                 if (mouse_moved || ImGui::IsMouseClicked(0)) drop.selected = index;
                 if (ImGui::IsMouseClicked(0)) choose = true;
             }
-            if (index == drop.selected) rect(d, x + 6, ry, w - 12, 37, IM_COL32(35, 86, 82, 90), 6);
+            if (index == drop.selected) rect(d, x + 6, ry, w - 12, 37, MenuPalette::popup_focus, 6);
             const auto& choice = drop.row.choices[index];
             float indicator = choice.player >= 0 ? player_indicator(d, x + 18, ry, 37, unsigned(choice.player), 14) : 0;
             if (choice.player < 0 && !choice.icon.empty()) {
                 draw_menu_icon(d, choice.icon, point(x + 18, ry + 9.5f), 18 * scale,
-                               index == drop.selected ? teal : ink);
+                               index == drop.selected ? highlight : ink);
                 indicator = 30 / layout.x_scale;
             }
-            boxed_text(d, x + 18 + indicator, ry, w - 65 - indicator, 37, choice.label, 14, index == drop.selected ? teal : ink);
+            boxed_text(d, x + 18 + indicator, ry, w - 65 - indicator, 37, choice.label, 14, index == drop.selected ? highlight : ink);
             if (index == drop.row.choice) {
                 // The Lato-only bundle has no U+2713. Use the bundled vector,
                 // keeping it centered and unsquashed in portrait layouts.
                 auto center = point(x + w - 18, ry + 18.5f);
-                draw_menu_icon(d, "check", {center.x - 8 * scale, center.y - 8 * scale}, 16 * scale, teal);
+                draw_menu_icon(d, "check", {center.x - 8 * scale, center.y - 8 * scale}, 16 * scale, highlight);
             }
         }
         scrollbar(d, x + w - 10, y + 8, y + height - 8, count_visible, count, drop.scroll, 2);
@@ -1206,9 +1201,9 @@ void Menu::draw_notifications() {
             player_badge_width(unsigned(it->player), 13) + 10 / layout.x_scale : 0;
         float width = std::clamp(badge_width + text_width(it->text, 13, true) + 40,
                                  std::min(300.f, max_width), max_width);
-        rect(d, x, y, width, 44, it->error ? IM_COL32(134, 30, 48, 255) : IM_COL32(18, 76, 71, 255));
+        rect(d, x, y, width, 44, it->error ? MenuPalette::error : MenuPalette::notice);
         d->AddRect(point(x, y), point(x + width, y + 44),
-                   it->error ? IM_COL32(255, 104, 124, 255) : IM_COL32(105, 215, 183, 255), 8 * scale);
+                   it->error ? MenuPalette::error_border : MenuPalette::notice_border, 8 * scale);
         if (it->player >= 0) player_badge(d, x + 18, y, 44, unsigned(it->player), 13);
         boxed_text(d, x + 18 + badge_width, y, width - 34 - badge_width, 44, it->text, 13, ink, true);
     }
