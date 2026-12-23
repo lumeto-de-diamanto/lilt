@@ -6,7 +6,8 @@
 struct ImDrawList;
 struct ImVec2;
 
-// Exact approved review-07 IDs. Unknown options/categories stay neutral.
+// Exact core/category/option IDs; meanings follow docs/ICON_GUIDE.md.
+// Unknown options/categories stay neutral.
 std::string_view menu_frontend_icon(std::string_view key);
 std::string_view menu_option_icon(std::string_view core_filename, std::string_view key);
 std::string_view menu_category_icon(std::string_view core_filename, std::string_view key);

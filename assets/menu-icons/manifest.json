@@ -25,6 +25,7 @@
     "parent": "folder-up",
     "select-directory": "folder-check",
     "input-mapping": "device-gamepad-2",
+    "pause_on_controller_disconnect": "device-gamepad-2",
     "disc": "disc",
     "multitap": "arrows-split-2",
     "nes_multitap": "arrows-split-2",
@@ -290,7 +291,7 @@
       "mupen64plus-FrameDuping": "keyframes",
       "mupen64plus-Framerate": "dashboard",
       "mupen64plus-virefresh": "dashboard",
-      "mupen64plus-ForceDisableExtraMem": "usb",
+      "mupen64plus-ForceDisableExtraMem": "memory",
       "mupen64plus-IgnoreTLBExceptions": "cpu-2",
       "mupen64plus-CountPerOp": "dashboard",
       "mupen64plus-CountPerOpDenomPot": "dashboard",
@@ -310,8 +311,8 @@
       "np2kai_drive": "disc",
       "np2kai_keyboard": "keyboard",
       "np2kai_keyrepeat": "keyboard",
-      "np2kai_keyrepeat_delay": "stopwatch",
-      "np2kai_keyrepeat_interval": "stopwatch",
+      "np2kai_keyrepeat_delay": "keyboard",
+      "np2kai_keyrepeat_interval": "keyboard",
       "np2kai_model": "box",
       "np2kai_clk_base": "dashboard",
       "np2kai_cpu_feature": "cpu-2",
@@ -523,7 +524,7 @@
       "melonds_network_mode": "network",
       "melonds_direct_network_interface": "network",
       "melonds_show_cursor": "hand-click",
-      "melonds_cursor_timeout": "stopwatch",
+      "melonds_cursor_timeout": "hand-click",
       "melonds_touch_mode": "hand-click",
       "melonds_number_of_screen_layouts": "device-tv",
       "melonds_screen_layout1": "device-tv",
@@ -561,8 +562,8 @@
       "melonds_homebrew_sdcard": "device-floppy",
       "melonds_homebrew_readonly": "device-floppy",
       "melonds_homebrew_sync_sdcard_to_host": "device-floppy",
-      "melonds_battery_update_interval": "stopwatch",
-      "melonds_ds_battery_ok_threshold": "adjustments",
+      "melonds_battery_update_interval": "battery-vertical",
+      "melonds_ds_battery_ok_threshold": "battery-vertical",
       "melonds_start_time_mode": "clock",
       "melonds_start_time_relative_year_offset": "calendar",
       "melonds_start_time_relative_day_offset": "calendar",
@@ -655,18 +656,18 @@
   },
   "categories": {
     "dolphin_libretro": {
-      "core": "cpu",
+      "core": "cpu-2",
       "audio": "volume",
       "interface": "file-text",
       "sysconf_gc": "box",
       "sysconf": "box",
-      "graphics_hardware": "cpu-2",
+      "graphics_hardware": "brush",
       "graphics_settings": "gizmo",
       "graphics_enhancements": "sparkles-2",
       "graphics_hacks": "tool",
       "graphics_gamespecific": "file-settings",
       "wiimote": "hand-move",
-      "retroarch_core": "adjustments",
+      "retroarch_core": "cpu",
       "wiimote_dsu": "network"
     },
     "mesen_libretro": {
@@ -730,6 +731,11 @@
       "icon": "aspect-ratio",
       "file": "aspect-ratio.svg",
       "sha256": "3fae98df2fc3b08bb644fe23dcf08060b00d7014873b5af2f3853fe56c9aab47"
+    },
+    {
+      "icon": "battery-vertical",
+      "file": "battery-vertical.svg",
+      "sha256": "342e0bd836d0efda216cf928601451aa36d73392c0947af933aa92d58403b040"
     },
     {
       "icon": "battery-vertical-1",
@@ -1117,11 +1123,6 @@
       "sha256": "504c90255886ca3087e0e8105df4cbc9f5441717818a0558df8baba8bfd5a5a1"
     },
     {
-      "icon": "stopwatch",
-      "file": "stopwatch.svg",
-      "sha256": "c6ebdca5cdb279f5c0fb50d1247f86e377e97ae6d500a802486280c807a7abad"
-    },
-    {
       "icon": "tool",
       "file": "tool.svg",
       "sha256": "f6a038f21ae757f980d19125783ade3a7c1da7c3b023b0b422b640e0a12a9adc"
@@ -1142,12 +1143,11 @@
       "sha256": "e61ed8f5b4c2f14db22627b978104f17d022105785d3bec0fdf6a6a3c6eb3c04"
     }
   ],
-  "category_shared_groups": {
-    "dolphin_libretro": [
-      [
-        "sysconf_gc",
-        "sysconf"
-      ]
-    ]
-  }
+  "category_unique_cores": [
+    "mesen_libretro",
+    "picodrive_libretro",
+    "swanstation_libretro",
+    "melondsds_libretro",
+    "pcsx2_libretro"
+  ]
 }

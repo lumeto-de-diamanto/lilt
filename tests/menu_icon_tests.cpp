@@ -1,6 +1,7 @@
 #include "menu_icons.hpp"
 #include "menu_icon_data.hpp"
 #include <imgui.h>
+#include <algorithm>
 #include <cmath>
 #include <iostream>
 #include <set>
@@ -19,10 +20,19 @@ int main() {
         check(menu_frontend_icon("quit") == "power", "Quit");
         check(menu_frontend_icon("unknown").empty(), "Unknown frontend action");
         check(menu_category_icon("/cores/DOLPHIN_LIBRETRO.SO", "interface") == "file-text", "Dolphin interface");
-        check(menu_category_icon("dolphin_libretro.so", "graphics_hardware") == "cpu-2", "Dolphin hardware");
-        check(menu_category_icon("dolphin_libretro.so", "retroarch_core") == "adjustments", "Dolphin frontend");
+        check(menu_category_icon("dolphin_libretro.so", "core") == "cpu-2", "Processor category");
+        check(menu_category_icon("dolphin_libretro.so", "graphics_hardware") == "brush", "General graphics category");
+        check(menu_category_icon("dolphin_libretro.so", "retroarch_core") == "cpu", "Libretro core category");
+        check(menu_frontend_icon("pause_on_controller_disconnect") == "device-gamepad-2", "Disconnect setting");
         check(menu_option_icon("bsnes_hd_beta_libretro.so", "bsnes_mode7_supersample") == "brush", "Mode 7");
         check(menu_option_icon("melondsds_libretro.so", "melonds_show_cursor") == "hand-click", "Stylus cursor");
+        check(menu_option_icon("melondsds_libretro.so", "melonds_cursor_timeout") == "hand-click", "Stylus timeout");
+        check(menu_option_icon("melondsds_libretro.so", "melonds_battery_update_interval") == "battery-vertical", "Battery polling");
+        check(menu_option_icon("melondsds_libretro.so", "melonds_ds_battery_ok_threshold") == "battery-vertical", "Emulated battery");
+        check(menu_option_icon("np2kai_libretro.so", "np2kai_keyrepeat_delay") == "keyboard", "Key-repeat delay");
+        check(menu_option_icon("np2kai_libretro.so", "np2kai_keyrepeat_interval") == "keyboard", "Key-repeat interval");
+        check(menu_option_icon("mupen64plus_next_libretro.so", "mupen64plus-ForceDisableExtraMem") == "memory", "Added RAM");
+        check(menu_has_icon("battery-vertical") && !menu_has_icon("stopwatch"), "Current icon vocabulary");
         check(menu_option_icon("pcsx2_libretro.so", "pcsx2_ee_cycle_skip") == "cpu-2", "Cycle stealing");
         check(menu_option_icon("pcsx2_libretro.so", "pcsx2_ee_cycle_rate") == "dashboard", "Cycle rate");
         check(menu_option_icon("unreviewed_libretro.so", "pcsx2_ee_cycle_rate") == "adjustments", "Core scoping");
@@ -32,19 +42,28 @@ int main() {
         for (const auto& item : menu_icon_data::options) {
             check(menu_option_icon(item.core, item.key) == item.icon, "Option mapping");
             check(menu_has_icon(item.icon), "Missing option artwork");
+            check(!item.icon.starts_with("battery-vertical-"), "Status icon used for a setting");
         }
+        for (const auto& item : menu_icon_data::frontend)
+            check(menu_frontend_icon(item.key) == item.icon && menu_has_icon(item.icon), "Frontend mapping");
+        for (const auto& item : menu_icon_data::categories)
+            check(menu_category_icon(item.core, item.key) == item.icon && menu_has_icon(item.icon), "Category mapping");
         for (std::string_view core : {"mesen_libretro", "picodrive_libretro", "swanstation_libretro",
-                                     "melondsds_libretro", "pcsx2_libretro", "dolphin_libretro"}) {
+                                     "melondsds_libretro", "pcsx2_libretro"}) {
             std::set<std::string_view> used;
-            unsigned count = 0;
             for (const auto& item : menu_icon_data::categories) if (item.core == core) {
-                ++count;
-                bool unique = used.insert(item.icon).second;
-                check(unique || (core == "dolphin_libretro" && item.icon == "box" &&
-                      (item.key == "sysconf" || item.key == "sysconf_gc")), "Category uniqueness");
+                check(used.insert(item.icon).second, "Category uniqueness");
             }
-            if (core == "dolphin_libretro") check(count == 13 && used.size() == 12, "Dolphin complete set");
         }
+        auto glyph = [](std::string_view name) {
+            return std::find_if(std::begin(menu_icon_data::glyphs), std::end(menu_icon_data::glyphs),
+                [name](const auto& item) { return item.name == name; });
+        };
+        auto settings_battery = glyph("battery-vertical"), level_battery = glyph("battery-vertical-1");
+        check(settings_battery != std::end(menu_icon_data::glyphs) &&
+              level_battery != std::end(menu_icon_data::glyphs) &&
+              settings_battery->first == level_battery->first &&
+              settings_battery->count + 1 == level_battery->count, "Settings battery must not show a charge level");
         ImGui::CreateContext();
         auto& io = ImGui::GetIO();
         io.DisplaySize = {1280, 720};
@@ -66,7 +85,8 @@ int main() {
         }
         ImGui::EndFrame();
         ImGui::DestroyContext();
-        std::cout << "PASS: 600 scoped option IDs, category constraints and all 85 vectors at six scales\n";
+        std::cout << "PASS: scoped option IDs, guide semantics, category constraints and all "
+                  << std::size(menu_icon_data::glyphs) << " vectors at six scales\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;

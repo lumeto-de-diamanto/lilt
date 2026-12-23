@@ -196,4 +196,8 @@ if(BUILD_TESTING)
   target_compile_options(multitap_tests PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(multitap_tests PRIVATE lilt_ui nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
   find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME icon_guide COMMAND ${Python3_EXECUTABLE}
+      ${CMAKE_CURRENT_SOURCE_DIR}/tests/icon_guide_tests.py)
+  endif()
 endif()

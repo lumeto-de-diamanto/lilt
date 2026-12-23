@@ -491,7 +491,6 @@ void Menu::rebuild() {
             if (!per_game) {
                 add_frontend("pause_on_controller_disconnect", "Pause on controller disconnect",
                     "Pause gameplay when an assigned controller disconnects. Reconnecting never resumes automatically.", false);
-                rows.back().icon = menu_frontend_icon("controllers");
             }
             break;
         case Page::Display: {

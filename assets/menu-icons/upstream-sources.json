@@ -15,6 +15,11 @@
     "sha256": "9b05028beb4719d9df2116f5fb177f548579b325a35499c37ae5e8e3d609065c"
   },
   {
+    "name": "battery-vertical",
+    "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/battery-vertical.svg",
+    "sha256": "211ba74a2d7cf14650b2f9a998f5af71266a25377c5c13b1b4ec6935c8882a71"
+  },
+  {
     "name": "battery-vertical-1",
     "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/battery-vertical-1.svg",
     "sha256": "311fb9ce454a79347ee9f686dabcb42242af9fb121c01c6fece62bc8a166599a"
@@ -278,11 +283,6 @@
     "name": "sparkles-2",
     "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/sparkles-2.svg",
     "sha256": "9844a525d4c7b3efab80819fa5724e9283c15b531d531e03d8bf74048580d2ea"
-  },
-  {
-    "name": "stopwatch",
-    "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/stopwatch.svg",
-    "sha256": "49e499198a6797a13f46f3bcccb8c1847fbb9bf0fdceb7acd5b63034f1afbe88"
   },
   {
     "name": "tool",
