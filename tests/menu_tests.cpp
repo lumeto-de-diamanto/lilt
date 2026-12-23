@@ -696,7 +696,7 @@ int main(int argc, char** argv) {
         fs::create_directories(suggestion_directory); fs::create_directories(suggestion_games);
         const std::vector<std::string> known_cores{
             "bsnes_hd_beta_libretro.so", "dolphin_libretro.so", "melondsds_libretro.so", "mesen_libretro.so",
-            "mupen64plus_next_libretro.so", "np2kai_libretro.so", "pcsx2_libretro.so", "picodrive_libretro.so",
+            "mgba_libretro.so", "mupen64plus_next_libretro.so", "np2kai_libretro.so", "pcsx2_libretro.so", "picodrive_libretro.so",
             "stella2023_libretro.so", "swanstation_libretro.so", "aaa_manual_libretro.so", "zz_manual_libretro.so",
         };
         for (const auto& file : known_cores) fs::create_symlink(fs::absolute(argv[1]), suggestion_directory / file);
@@ -719,6 +719,10 @@ int main(int argc, char** argv) {
             {"Playlist.m3u", {"swanstation_libretro.so", "dolphin_libretro.so", "pcsx2_libretro.so", "picodrive_libretro.so"}},
             {"Shared.ciso", {"dolphin_libretro.so", "pcsx2_libretro.so"}},
             {"Unknown.menu", {}},
+            {"GBA.GbA", {"mgba_libretro.so"}},
+            {"GB.gb", {"bsnes_hd_beta_libretro.so", "mgba_libretro.so"}},
+            {"GBC.GBC", {"bsnes_hd_beta_libretro.so", "mgba_libretro.so"}},
+            {"SGB.sgb", {"mgba_libretro.so"}},
         };
         for (const auto& [file, unused] : suggestion_cases) std::ofstream(suggestion_games / file) << "fixture";
         auto open_suggestions = [&](const std::string& file) {
@@ -753,6 +757,7 @@ int main(int argc, char** argv) {
             check(settings.preferred_cores == preferences, "browsing suggestions wrote remembered core choices");
             for (const auto& [file, label] : std::vector<std::pair<std::string, std::string>>{
                     {"DS.NdS", "melonDS DS (Suggested)"}, {"NES.nes", "Mesen (Suggested)"},
+                    {"GBA.GbA", "mGBA (Suggested)"},
                     {"N64.z64", "Mupen64Plus-Next (Suggested)"}, {"PS2.cso", "PCSX2 (Suggested)"},
                     {"Sega.gen", "PicoDrive (Suggested)"}, {"Atari.a26", "Stella 2023 (Suggested)"}}) {
                 open_suggestions(file);
@@ -1822,6 +1827,90 @@ int main(int argc, char** argv) {
             h.choice("Default (Z)");
             h.choose("binding:up"); h.choice("Default (Keypad 8)");
             menu.stop_game(); h.frame();
+        }
+        {
+            // Representative mGBA v2 metadata from 0.11-199-0756cfb. Use the
+            // deterministic core for UI/profile tests; no user ROM/BIOS is read.
+            auto mgba = root / "cores/mgba_libretro.so";
+            fs::create_symlink(fs::absolute(argv[1]), mgba);
+            core.load(mgba, game); core.run();
+            core.options.clear(); core.disk = {};
+            static retro_core_option_v2_category categories[]{
+                {"system", "System", "Base hardware and BIOS."},
+                {"video", "Video", "Palettes and LCD effects."},
+                {"audio", "Audio", "Audio filtering."},
+                {"input", "Input & Auxiliary Devices", "Controller and sensor input."},
+                {"performance", "Performance", "Idle loops and frameskip."}, {}};
+            static retro_core_option_v2_definition definitions[]{
+                {"mgba_gb_model", "Game Boy Model (Restart)", nullptr, "Choose the emulated model.", nullptr, "system",
+                    {{"Autodetect", nullptr}, {"Game Boy", nullptr}, {"Super Game Boy", nullptr},
+                     {"Game Boy Color", nullptr}, {"Super Game Boy Color", nullptr}, {"Game Boy Advance", nullptr}}, "Autodetect"},
+                {"mgba_use_bios", "Use BIOS File if Found (Restart)", nullptr, "Use optional firmware.", nullptr, "system",
+                    {{"ON", "enabled"}, {"OFF", "disabled"}}, "ON"},
+                {"mgba_color_correction", "Color Correction", nullptr, "Calibrate display colors.", nullptr, "video",
+                    {{"OFF", "disabled"}, {"GBA", "Game Boy Advance"}, {"GBC", "Game Boy Color"}, {"Auto", nullptr}}, "OFF"},
+                {"mgba_audio_low_pass_filter", "Audio Filter", "Low Pass Filter", "Filter audio.", nullptr, "audio",
+                    {{"disabled", nullptr}, {"enabled", nullptr}}, "disabled"},
+                {"mgba_solar_sensor_level", "Solar Sensor Level", nullptr, "Set ambient sunlight intensity.", nullptr, "input",
+                    {{"sensor", "Use device sensor if available"}, {"0", nullptr}, {"1", nullptr}, {"2", nullptr},
+                     {"3", nullptr}, {"4", nullptr}, {"5", nullptr}, {"6", nullptr}, {"7", nullptr},
+                     {"8", nullptr}, {"9", nullptr}, {"10", nullptr}}, "0"},
+                {"mgba_force_gbp", "Game Boy Player Rumble (Restart)", nullptr, "Enable supported-game rumble.", nullptr, "input",
+                    {{"OFF", "disabled"}, {"ON", "enabled"}}, "OFF"},
+                {"mgba_idle_optimization", "Idle Loop Removal", nullptr, "Optimize idle CPU loops.", nullptr, "performance",
+                    {{"Remove Known", nullptr}, {"Detect and Remove", nullptr}, {"Don't Remove", nullptr}}, "Remove Known"},
+                {"mgba_frameskip", "Frameskip", nullptr, "Skip frames.", nullptr, "performance",
+                    {{"disabled", nullptr}, {"auto", "Auto"}, {"auto_threshold", "Auto (Threshold)"},
+                     {"fixed_interval", "Fixed Interval"}}, "disabled"}, {}};
+            retro_core_options_v2 options{categories, definitions};
+            check(core.environment(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &options), "mGBA v2 registration");
+            static retro_input_descriptor descriptors[]{
+                {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_A, "A"},
+                {0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B, "B"}, {}};
+            check(core.environment(RETRO_ENVIRONMENT_SET_INPUT_DESCRIPTORS, descriptors), "mGBA input descriptors");
+            h.main_menu(); h.choose("console");
+            const std::string system = "Game Boy / Color / Advance settings";
+            check(h.state()["title"] == system &&
+                  h.state()["ids"] == Json::array({"back", "input-mapping", "category:system",
+                      "category:video", "category:audio", "category:input", "category:performance"}),
+                  "mGBA categories inherited another console's controls or disc picker");
+            check(h.state()["icons"] == Json::array({"", "device-gamepad-2", "box", "device-tv",
+                                                    "volume", "device-gamepad-2", "cpu-2"}), "mGBA category artwork");
+            h.breadcrumbs({"Main menu", system});
+            h.choose("category:system");
+            check(h.state()["icons"] == Json::array({"", "box", "binary"}), "mGBA system-option artwork");
+            h.choose("mgba_gb_model"); h.dropdown_size();
+            check(h.state()["dropdown"].size() == 6 && h.state()["dropdown"][0] == "Autodetect",
+                  "mGBA global model choices/default");
+            h.choice("Game Boy Color");
+            check(settings.option_value("mgba_gb_model") == "Game Boy Color", "mGBA global model commit");
+            h.choose("back"); h.choose("category:input");
+            h.choose("mgba_solar_sensor_level"); h.choice("10");
+            check(core.active_options.at("mgba_solar_sensor_level") == "10" &&
+                  settings.option_value("mgba_solar_sensor_level") == "10",
+                  "mGBA manual solar level commit");
+            h.breadcrumbs({"Main menu", system, "Input & Auxiliary Devices"});
+            h.main_menu(); h.choose("pergame"); h.choose("console"); h.choose("category:system"); h.choose("mgba_gb_model");
+            check(h.state()["dropdown"].size() == 7 && h.state()["dropdown"][0] == "Default (Game Boy Color)",
+                  "mGBA per-game model inheritance");
+            h.choice("Game Boy Advance");
+            check(settings.overridden("mgba_gb_model", true) &&
+                  core.active_options.at("mgba_gb_model") == "Game Boy Advance" &&
+                  settings.options.at("mgba_gb_model") == "Game Boy Color", "mGBA per-game model isolation");
+            // The directory-picker test scheduled a data-root change for next
+            // launch; inspect the current process's config, not the future root.
+            Json persisted; std::ifstream(settings.config) >> persisted;
+            check(persisted["profiles"][settings.active_game]["options"]["mgba_gb_model"] == "Game Boy Advance",
+                  "mGBA profile persistence");
+            h.choose("mgba_gb_model"); h.choice("Default (Game Boy Color)");
+            check(!settings.overridden("mgba_gb_model", true) &&
+                  core.active_options.at("mgba_gb_model") == "Game Boy Color", "mGBA inherited model reset");
+            h.main_menu(); h.choose("console"); h.choose("category:performance");
+            check(h.state()["icons"] == Json::array({"", "cpu-2", "keyframes"}), "mGBA performance subjects");
+            h.main_menu(); h.choose("console"); h.choose("input-mapping"); h.choose("binding:south");
+            check(h.state()["title"] == "RetroPad to core" && h.state()["dropdown"][0] == "Default (B)",
+                  "mGBA input mapping inherited PC-98 mode or ignored core labels");
+            h.key(SDL_SCANCODE_LEFT); menu.stop_game(); h.frame();
         }
         input.removed(id); SDL_DetachVirtualJoystick(id);
         std::cout << "PASS: menu centering/translucency, player badges, larger unboxed descriptions, navigation, dropdowns, profiles, discs, directories and notifications\n";

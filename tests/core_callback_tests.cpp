@@ -1,5 +1,6 @@
-// Reproduces PicoDrive's legal null audio-buffer callback, using only a fixture.
+// Core callback and save-buffer interoperability, using only a fixture.
 #include "runtime.hpp"
+#include <algorithm>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -14,6 +15,84 @@ static bool valid_report = true;
 static void buffer_report(bool active, unsigned occupancy, bool) {
     ++reports;
     valid_report &= active && occupancy <= 100;
+}
+
+static std::array<unsigned char, 128 * 1024> save_ram;
+static std::array<unsigned char, 16> rtc_ram;
+static size_t save_ram_size = save_ram.size();
+
+static void mgba_save_tests(Core& core, const fs::path& root) {
+    struct Restore {
+        Core& core;
+        fs::path path = core.path, game = core.game;
+        std::string directory = core.save_dir;
+        retro_system_info info = core.info;
+        retro_system_av_info av = core.av;
+        uint64_t frames = core.frames;
+        decltype(&retro_get_memory_data) data = core.retro_get_memory_data;
+        decltype(&retro_get_memory_size) size = core.retro_get_memory_size;
+        ~Restore() {
+            core.path = path; core.game = game; core.save_dir = directory;
+            core.info = info; core.av = av; core.frames = frames;
+            core.retro_get_memory_data = data; core.retro_get_memory_size = size;
+        }
+    } restore{core};
+    core.path = root / "MGBA_LIBRETRO.SO";
+    core.game = root / "save-test.gba"; core.save_dir = (root / "mgba-saves").string();
+    fs::create_directories(core.save_dir);
+    core.info.library_name = "mGBA";
+    core.av.geometry.base_width = 240; core.av.geometry.base_height = 160;
+    core.frames = 0;
+    core.retro_get_memory_data = [](unsigned type) -> void* {
+        return type == RETRO_MEMORY_SAVE_RAM ? save_ram.data() :
+               type == RETRO_MEMORY_RTC ? rtc_ram.data() : nullptr;
+    };
+    core.retro_get_memory_size = [](unsigned type) -> size_t {
+        return type == RETRO_MEMORY_SAVE_RAM ? save_ram_size :
+               type == RETRO_MEMORY_RTC ? rtc_ram.size() : 0;
+    };
+    auto file = fs::path(core.save_dir) / "save-test.srm";
+    auto write_save = [&](size_t size) {
+        std::vector<char> bytes(size, char(0xad));
+        atomic_write(file, bytes.data(), bytes.size());
+    };
+    for (size_t size : {512u, 8192u, 32768u, 65536u, 131072u}) {
+        write_save(size); save_ram.fill(0x55);
+        core.save_memory(true);
+        check(std::all_of(save_ram.begin(), save_ram.begin() + size, [](auto b) { return b == 0xad; }),
+              "mGBA SRAM/EEPROM prefix not restored");
+        check(std::all_of(save_ram.begin() + size, save_ram.end(), [](auto b) { return b == 0xff; }),
+              "mGBA autodetect tail not padded as erased");
+        check(fs::file_size(file) == size, "restore resized the existing save");
+    }
+    auto rejected = [&](size_t size) {
+        write_save(size); save_ram.fill(0x55);
+        bool failed = false;
+        try { core.save_memory(true); } catch (const std::runtime_error&) { failed = true; }
+        check(failed && fs::file_size(file) == size &&
+              std::all_of(save_ram.begin(), save_ram.end(), [](auto b) { return b == 0x55; }),
+              "mismatched save was accepted or changed");
+    };
+    for (size_t size : {0u, 513u, 32769u, 131073u}) rejected(size);
+    core.path = root / "other_libretro.so"; rejected(32768);
+    core.path = root / "mgba_libretro.so";
+    core.info.library_name = "Other"; rejected(32768);
+    core.info.library_name = "mGBA";
+    core.av.geometry.base_width = 160; core.av.geometry.base_height = 144; rejected(32768);
+    core.av.geometry.base_width = 240; core.av.geometry.base_height = 160;
+    save_ram_size = 65536; rejected(32768); save_ram_size = save_ram.size();
+    core.frames = 1; rejected(32768); core.frames = 0;
+    write_save(save_ram.size());
+    auto rtc_file = fs::path(core.save_dir) / "save-test.rtc";
+    atomic_write(rtc_file, "bad", 3); rtc_ram.fill(0x55);
+    bool failed = false;
+    try { core.save_memory(true); } catch (const std::runtime_error&) { failed = true; }
+    check(failed && fs::file_size(rtc_file) == 3 &&
+          std::all_of(rtc_ram.begin(), rtc_ram.end(), [](auto b) { return b == 0x55; }),
+          "mGBA RTC mismatch protection changed");
+    // Once detected, save exactly the core's current size, not a padded file.
+    save_ram_size = 32768; core.save_memory(); save_ram_size = save_ram.size();
+    check(fs::file_size(file) == 32768, "mGBA detected-size save was padded on disk");
 }
 
 int main(int argc, char** argv) {
@@ -72,6 +151,10 @@ int main(int argc, char** argv) {
               settings.options == options, "callback changes altered saved preferences");
         check(SDL_GL_GetCurrentContext() == video.frontend, "frontend context not restored");
         std::cout << "PASS: NULL audio callback on load, repeated unregister, dispatch, reregister, empty callback and reload\n";
+        core.load(argv[1], game);
+        mgba_save_tests(core, temporary.path);
+        core.unload();
+        std::cout << "PASS: mGBA SRAM/EEPROM restore sizes, erased padding and scoped mismatch protection\n";
         if (argc == 4) {
             // Optional real-core compatibility check: all writes still go to
             // this harness's private system/save directories, never user data.

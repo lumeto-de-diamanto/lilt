@@ -69,7 +69,9 @@ def main():
             allowed = {"player-play": {"start", "resume"}, "player-stop": {"stop"}, "power": {"quit"}}
             assert uses == (allowed[exclusive] if name == "frontend" else set()), exclusive
 
-    assert len(embedded("options")) == 600, "Missing native-option assignments"
+    assert len(embedded("options")) == 617, "Missing native-option assignments"
+    assert len(manifest["options"]["mgba_libretro"]) == 17, "Missing mGBA option assignments"
+    assert set(manifest["categories"]["mgba_libretro"]) == {"system", "video", "audio", "input", "performance"}
     unique_cores = {"mesen_libretro", "picodrive_libretro", "swanstation_libretro",
                     "melondsds_libretro", "pcsx2_libretro"}
     assert set(manifest["category_unique_cores"]) == unique_cores
@@ -93,6 +95,16 @@ def main():
         ("pcsx2_libretro", "pcsx2_ee_cycle_skip"): "cpu-2",
         ("pcsx2_libretro", "pcsx2_ee_cycle_rate"): "dashboard",
         ("pcsx2_libretro", "pcsx2_shared_memory_cards"): "device-floppy",
+        ("mgba_libretro", "mgba_gb_model"): "box",
+        ("mgba_libretro", "mgba_skip_bios"): "binary",
+        ("mgba_libretro", "mgba_color_correction"): "palette",
+        ("mgba_libretro", "mgba_sgb_borders"): "device-tv",
+        ("mgba_libretro", "mgba_interframe_blending"): "device-tv",
+        ("mgba_libretro", "mgba_audio_low_pass_filter"): "volume",
+        ("mgba_libretro", "mgba_force_gbp"): "device-gamepad-2",
+        ("mgba_libretro", "mgba_idle_optimization"): "cpu-2",
+        ("mgba_libretro", "mgba_frameskip_threshold"): "keyframes",
+        ("mgba_libretro", "mgba_solar_sensor_level"): "adjustments",
     }
     mappings = embedded("options")
     for key, icon in cases.items():
@@ -107,7 +119,7 @@ def main():
     assert svg.get("fill") == "none" and svg.get("stroke-width") == "2"
     first, count = glyphs["battery-vertical"]
     assert (first, count + 1) == glyphs["battery-vertical-1"]
-    print("PASS: guide vocabulary, 600 option mappings, assets, provenance and category policy")
+    print("PASS: guide vocabulary, 617 option mappings, assets, provenance and category policy")
 
 
 if __name__ == "__main__":

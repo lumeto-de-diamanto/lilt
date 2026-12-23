@@ -211,6 +211,7 @@ int main() {
             {"dolphin_libretro.so", "gcm iso wbfs ciso gcz elf dol dff tgc wad rvz m3u wia"},
             {"melondsds_libretro.so", "nds ids dsi"},
             {"mesen_libretro.so", "nes fds unf unif"},
+            {"mgba_libretro.so", "gba gb gbc sgb"},
             {"mupen64plus_next_libretro.so", "n64 v64 z64 ndd bin u1"},
             {"pcsx2_libretro.so", "elf iso ciso cue bin gz chd cso zso mdf nrg dump img m3u"},
             {"picodrive_libretro.so", "bin gen smd md 32x cue iso chd sms gg sg sc m3u 68k sgd pco"},
@@ -228,6 +229,9 @@ int main() {
         }
         check(suggested_core("A.SFC") == std::vector<std::string>{"bsnes_hd_beta_libretro.so"}, "case-insensitive extension");
         check(suggested_core("A.NdS") == std::vector<std::string>{"melondsds_libretro.so"}, "mixed-case DS extension");
+        check(suggested_core("A.GbA") == std::vector<std::string>{"mgba_libretro.so"}, "mixed-case GBA extension");
+        check(suggested_core("A.GBC") == std::vector<std::string>{
+            "bsnes_hd_beta_libretro.so", "mgba_libretro.so"}, "GB family suggestions preserve existing priority");
         check(suggested_core("A.iso") == std::vector<std::string>{
             "swanstation_libretro.so", "dolphin_libretro.so", "pcsx2_libretro.so", "picodrive_libretro.so"},
             "ambiguous ISO must offer all candidates in priority order");
@@ -241,6 +245,7 @@ int main() {
         check(console_name("swanstation_libretro.so") == "PlayStation", "PS1 label");
         check(console_name("melondsds_libretro.so") == "Nintendo DS", "DS label");
         check(console_name("MESEN_libretro.so") == "Nintendo Entertainment System / Famicom", "NES label");
+        check(console_name("/cores/MGBA_LIBRETRO.SO") == "Game Boy / Game Boy Color / Game Boy Advance", "GB family label");
         check(console_name("mupen64plus_next_libretro.so") == "Nintendo 64", "N64 label");
         check(console_name("pcsx2_libretro.so") == "PlayStation 2", "PS2 label");
         check(console_name("picodrive_libretro.so").starts_with("Sega Master System"), "Sega label");

@@ -35,10 +35,17 @@ int main() {
         check(menu_has_icon("battery-vertical") && !menu_has_icon("stopwatch"), "Current icon vocabulary");
         check(menu_option_icon("pcsx2_libretro.so", "pcsx2_ee_cycle_skip") == "cpu-2", "Cycle stealing");
         check(menu_option_icon("pcsx2_libretro.so", "pcsx2_ee_cycle_rate") == "dashboard", "Cycle rate");
+        check(menu_category_icon("/cores/MGBA_LIBRETRO.SO", "system") == "box", "mGBA console model");
+        check(menu_category_icon("mgba_libretro.so", "performance") == "cpu-2", "mGBA execution category");
+        check(menu_option_icon("mgba_libretro.so", "mgba_use_bios") == "binary", "mGBA BIOS");
+        check(menu_option_icon("mgba_libretro.so", "mgba_gb_colors_preset") == "palette", "mGBA palette presets");
+        check(menu_option_icon("mgba_libretro.so", "mgba_interframe_blending") == "device-tv", "mGBA LCD ghosting");
+        check(menu_option_icon("mgba_libretro.so", "mgba_frameskip_threshold") == "keyframes", "mGBA frame scheduling");
+        check(menu_option_icon("mgba_libretro.so", "mgba_idle_optimization") == "cpu-2", "mGBA idle loops");
         check(menu_option_icon("unreviewed_libretro.so", "pcsx2_ee_cycle_rate") == "adjustments", "Core scoping");
         check(menu_option_icon("pcsx2_libretro.so", "pcsx2_ee_cycle_rate_new") == "adjustments", "Exact option ID");
         check(menu_category_icon("unreviewed_libretro.so", "video") == "adjustments", "Unknown category");
-        check(std::size(menu_icon_data::options) == 600, "Complete option inventory");
+        check(std::size(menu_icon_data::options) == 617, "Complete option inventory");
         for (const auto& item : menu_icon_data::options) {
             check(menu_option_icon(item.core, item.key) == item.icon, "Option mapping");
             check(menu_has_icon(item.icon), "Missing option artwork");

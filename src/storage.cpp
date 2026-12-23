@@ -318,6 +318,7 @@ std::string console_name(const fs::path& p) {
     static const std::map<std::string, std::string> additional{
         {"melondsds_libretro.so", "Nintendo DS"},
         {"mesen_libretro.so", "Nintendo Entertainment System / Famicom"},
+        {"mgba_libretro.so", "Game Boy / Game Boy Color / Game Boy Advance"},
         {"mupen64plus_next_libretro.so", "Nintendo 64"},
         {"pcsx2_libretro.so", "PlayStation 2"},
         {"picodrive_libretro.so", "Sega Master System / Game Gear / Mega Drive / CD / 32X / PICO"},
@@ -335,7 +336,7 @@ std::vector<std::string> suggested_core(const fs::path& game) {
     auto extension = lower(game.extension().string());
     if (extension.empty()) return {};
     auto needle = "|" + extension.substr(1) + "|";
-    // Public Libretro core-info formats for the ten known cores. Shared image
+    // Public Libretro core-info formats (plus mGBA's advertised SGB format). Shared image
     // and playlist extensions intentionally return several candidates; no core
     // is loaded and no game contents are inspected to produce these hints.
     // Keep established SNES/PC-98/PS1/GameCube choices ahead of alternatives.
@@ -346,6 +347,7 @@ std::vector<std::string> suggested_core(const fs::path& game) {
         {"dolphin_libretro.so", "|gcm|iso|wbfs|ciso|gcz|elf|dol|dff|tgc|wad|rvz|m3u|wia|"},
         {"melondsds_libretro.so", "|nds|ids|dsi|"},
         {"mesen_libretro.so", "|nes|fds|unf|unif|"},
+        {"mgba_libretro.so", "|gba|gb|gbc|sgb|"},
         {"mupen64plus_next_libretro.so", "|n64|v64|z64|ndd|bin|u1|"},
         {"pcsx2_libretro.so", "|elf|iso|ciso|cue|bin|gz|chd|cso|zso|mdf|nrg|dump|img|m3u|"},
         {"picodrive_libretro.so", "|bin|gen|smd|md|32x|cue|iso|chd|sms|gg|sg|sc|m3u|68k|sgd|pco|"},

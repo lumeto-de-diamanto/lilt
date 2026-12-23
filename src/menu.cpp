@@ -130,6 +130,7 @@ std::string Menu::core_name(const fs::path& path) {
     auto name = lower(path.filename().string());
     static const std::map<std::string, std::string> additional{
         {"melondsds_libretro.so", "melonDS DS"}, {"mesen_libretro.so", "Mesen"},
+        {"mgba_libretro.so", "mGBA"},
         {"mupen64plus_next_libretro.so", "Mupen64Plus-Next"}, {"pcsx2_libretro.so", "PCSX2"},
         {"picodrive_libretro.so", "PicoDrive"}, {"stella2023_libretro.so", "Stella 2023"},
     };
@@ -143,7 +144,8 @@ std::string Menu::core_name(const fs::path& path) {
 
 std::string Menu::system_name() const {
     auto name = console_name(core.path);
-    return name == "Super Nintendo" ? "SNES" : name == "Nintendo Entertainment System / Famicom" ? "NES" : name;
+    return name == "Super Nintendo" ? "SNES" : name == "Nintendo Entertainment System / Famicom" ? "NES" :
+        name == "Game Boy / Game Boy Color / Game Boy Advance" ? "Game Boy / Color / Advance" : name;
 }
 
 bool Menu::has_discs() const {

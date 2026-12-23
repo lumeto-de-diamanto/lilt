@@ -392,13 +392,23 @@ void Core::save_memory(bool restore) {
         auto file = fs::path(save_dir) / (game.stem().string() + (type == RETRO_MEMORY_RTC ? ".rtc" : ".srm"));
         if (restore) {
             if (!fs::exists(file)) continue;
-            if (fs::file_size(file) != size) {
+            auto stored_size = fs::file_size(file);
+            bool mgba_gba = type == RETRO_MEMORY_SAVE_RAM && size == 128 * 1024 && frames == 0 &&
+                lower(path.filename().string()) == "mgba_libretro.so" && info.library_name &&
+                std::string_view(info.library_name) == "mGBA" &&
+                av.geometry.base_width == 240 && av.geometry.base_height == 160;
+            bool smaller_mgba_save = mgba_gba &&
+                (stored_size == 512 || stored_size == 8 * 1024 ||
+                 stored_size == 32 * 1024 || stored_size == 64 * 1024);
+            if (stored_size != size && !smaller_mgba_save) {
                 std::cerr << "Save size differs; leaving existing save untouched: " << file << '\n';
                 // Never overwrite an unrecognized imported save during shutdown.
                 throw std::runtime_error("Save size does not match this core: " + file.string());
             }
             std::ifstream in(file, std::ios::binary);
-            if (!in.read(static_cast<char*>(data), size)) throw std::runtime_error("Cannot read save.");
+            if (!in.read(static_cast<char*>(data), stored_size)) throw std::runtime_error("Cannot read save.");
+            if (smaller_mgba_save)
+                std::memset(static_cast<char*>(data) + stored_size, 0xff, size - stored_size);
         } else atomic_write(file, data, size);
     }
 }

@@ -220,6 +220,25 @@
       "mesen_controllerturbospeed": "device-gamepad-2",
       "mesen_shift_buttons_clockwise": "device-gamepad-2"
     },
+    "mgba_libretro": {
+      "mgba_gb_model": "box",
+      "mgba_use_bios": "binary",
+      "mgba_skip_bios": "binary",
+      "mgba_gb_colors": "palette",
+      "mgba_gb_colors_preset": "palette",
+      "mgba_sgb_borders": "device-tv",
+      "mgba_color_correction": "palette",
+      "mgba_interframe_blending": "device-tv",
+      "mgba_audio_low_pass_filter": "volume",
+      "mgba_audio_low_pass_range": "volume",
+      "mgba_allow_opposing_directions": "device-gamepad-2",
+      "mgba_solar_sensor_level": "adjustments",
+      "mgba_force_gbp": "device-gamepad-2",
+      "mgba_idle_optimization": "cpu-2",
+      "mgba_frameskip": "keyframes",
+      "mgba_frameskip_threshold": "keyframes",
+      "mgba_frameskip_interval": "keyframes"
+    },
     "mupen64plus_next_libretro": {
       "mupen64plus-rdp-plugin": "gizmo",
       "mupen64plus-43screensize": "box-margin",
@@ -675,6 +694,13 @@
       "video": "brush",
       "audio": "volume",
       "input": "device-gamepad-2"
+    },
+    "mgba_libretro": {
+      "system": "box",
+      "video": "device-tv",
+      "audio": "volume",
+      "input": "device-gamepad-2",
+      "performance": "cpu-2"
     },
     "mupen64plus_next_libretro": {
       "input": "device-gamepad-2",
