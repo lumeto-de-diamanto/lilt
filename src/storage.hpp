@@ -15,6 +15,7 @@ struct Settings {
     std::string display;
     bool fullscreen = true, fps = false, multitap = false, linear = false;
     bool pause_on_controller_disconnect = true;
+    bool rumble = true;
     std::string nes_multitap = "auto";
     std::array<bool, 2> ps1_analog{false, false};
     std::map<std::string, std::string> options;

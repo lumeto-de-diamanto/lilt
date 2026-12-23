@@ -2,6 +2,7 @@
 """Check guide coverage, embedded mappings, asset integrity and semantic boundaries."""
 import hashlib
 import json
+import math
 from pathlib import Path
 import re
 import xml.etree.ElementTree as ET
@@ -45,6 +46,18 @@ def main():
         item["icon"] for item in asset_rows if not item["icon"].startswith("input:")
     }
     for item in sources:
+        if "derived_from" in item:
+            assert item["name"] == "rumble"
+            assert [part["name"] for part in item["derived_from"]] == [
+                "device-mobile-vibration"
+            ]
+            for part in item["derived_from"]:
+                assert part["url"] == (
+                    "https://raw.githubusercontent.com/tabler/tabler-icons/"
+                    + manifest["tabler_commit"] + "/icons/outline/" + part["name"] + ".svg"
+                )
+                assert re.fullmatch(r"[0-9a-f]{64}", part["sha256"])
+            continue
         suffix = "LICENSE" if item["name"] == "LICENSE" else "icons/outline/" + item["name"] + ".svg"
         assert item["url"] == (
             "https://raw.githubusercontent.com/tabler/tabler-icons/"
@@ -101,7 +114,7 @@ def main():
         ("mgba_libretro", "mgba_sgb_borders"): "device-tv",
         ("mgba_libretro", "mgba_interframe_blending"): "device-tv",
         ("mgba_libretro", "mgba_audio_low_pass_filter"): "volume",
-        ("mgba_libretro", "mgba_force_gbp"): "device-gamepad-2",
+        ("mgba_libretro", "mgba_force_gbp"): "rumble",
         ("mgba_libretro", "mgba_idle_optimization"): "cpu-2",
         ("mgba_libretro", "mgba_frameskip_threshold"): "keyframes",
         ("mgba_libretro", "mgba_solar_sensor_level"): "adjustments",
@@ -109,6 +122,44 @@ def main():
     mappings = embedded("options")
     for key, icon in cases.items():
         assert mappings[key] == icon, key
+    assert manifest["frontend"]["rumble"] == "rumble"
+    for (core, key), icon in mappings.items():
+        if "rumble" in key.lower() or "vibrationbias" in key.lower():
+            assert icon == "rumble", (core, key)
+
+    # A featureless rounded rectangle and two vibration paths, with no
+    # controller buttons or other internal features.
+    points = [tuple(map(float, row)) for row in re.findall(r"\{([-\d.]+)f,([-\d.]+)f\}", array("Point", "points"))]
+    contours = [tuple(map(float, row)) for row in re.findall(r"\{(\d+),(\d+),([-\d.]+)f\}", array("Contour", "contours"))]
+    rumble = ET.parse(assets / "rumble.svg").getroot()
+    rects = rumble.findall("{http://www.w3.org/2000/svg}rect")
+    assert len(rects) == 1 and rects[0].attrib == {"x": "6", "y": "7", "width": "12", "height": "10", "rx": "2"}
+    paths = rumble.findall("{http://www.w3.org/2000/svg}path")
+    assert [path.get("d") for path in paths] == [
+        "M3 6l-2 3l2 3l-2 3l2 3", "M21 6l2 3l-2 3l2 3l-2 3"
+    ]
+    assert len(rumble) == 3 and rumble.get("fill") == "none" and rumble.get("stroke-width") == "2"
+    first_contour, count = glyphs["rumble"]
+    assert count == 3
+    outline = [(8, 7), (16, 7)]
+    for cx, cy, angle, straight in [
+        (16, 9, -90, (18, 15)), (16, 15, 0, (8, 17)),
+        (8, 15, 90, (6, 9)), (8, 9, 180, None),
+    ]:
+        outline.extend((cx + 2 * math.cos(math.radians(angle + step)),
+                        cy + 2 * math.sin(math.radians(angle + step))) for step in range(15, 91, 15))
+        if straight is not None:
+            outline.append(straight)
+    first, size, stroke = contours[first_contour]
+    assert size == len(outline) and stroke == 2
+    for expected, actual in zip(outline, points[int(first):int(first + size)]):
+        assert all(abs(x - y) < .000002 for x, y in zip(expected, actual))
+    for offset, expected in enumerate([
+        [(3, 6), (1, 9), (3, 12), (1, 15), (3, 18)],
+        [(21, 6), (23, 9), (21, 12), (23, 15), (21, 18)],
+    ]):
+        first, size, stroke = contours[first_contour + 1 + offset]
+        assert size == 5 and stroke == 2 and points[int(first):int(first + size)] == expected
 
     # The new settings icon is an unfilled outline, not a state/level indicator.
     svg = ET.parse(assets / "battery-vertical.svg").getroot()

@@ -104,7 +104,10 @@ Input::Input() {
     SDL_free(ids);
 }
 
-Input::~Input() { for (auto pad : pads) if (pad) SDL_CloseGamepad(pad); }
+Input::~Input() {
+    stop_rumble();
+    for (auto pad : pads) if (pad) SDL_CloseGamepad(pad);
+}
 
 void Input::added(SDL_JoystickID id) {
     for (auto pad : pads) if (pad && SDL_GetGamepadID(pad) == id) return;
@@ -130,6 +133,8 @@ void Input::added(SDL_JoystickID id) {
 void Input::removed(SDL_JoystickID id) {
     for (size_t i = 0; i < pads.size(); ++i) {
         if (pads[i] && SDL_GetGamepadID(pads[i]) == id) {
+            if (rumble_strength[i][0] || rumble_strength[i][1]) SDL_RumbleGamepad(pads[i], 0, 0, 0);
+            rumble_strength[i] = {};
             SDL_CloseGamepad(pads[i]); pads[i] = nullptr; buttons[i] = 0; axes[i] = {}; button_strengths[i] = {};
             if (i == 0) pointer = {};
         }
@@ -171,7 +176,8 @@ void Input::leds() {
 
 void Input::swap_players(unsigned a, unsigned b) {
     if (a >= pads.size() || b >= pads.size() || a == b) return;
-    std::swap(pads[a], pads[b]); std::swap(identities[a], identities[b]); leds();
+    std::swap(pads[a], pads[b]); std::swap(identities[a], identities[b]);
+    std::swap(rumble_strength[a], rumble_strength[b]); leds();
 }
 
 void Input::snapshot() {
@@ -335,10 +341,26 @@ int16_t Input::state(unsigned port, unsigned device, unsigned index, unsigned id
 }
 
 bool Input::rumble(unsigned port, retro_rumble_effect effect, uint16_t strength) {
-    if (port >= pads.size() || !pads[port] || !Core::current) return false;
-    auto& value = Core::current->rumble_strength[port];
+    if (port >= pads.size() || !pads[port] ||
+        (effect != RETRO_RUMBLE_STRONG && effect != RETRO_RUMBLE_WEAK)) return false;
+    if (!rumble_enabled) return true; // Valid requests are handled but deliberately suppressed.
+    auto& value = rumble_strength[port];
     value[effect == RETRO_RUMBLE_STRONG ? 0 : 1] = strength;
     return SDL_RumbleGamepad(pads[port], value[0], value[1], 500);
+}
+
+void Input::stop_rumble() {
+    for (unsigned p = 0; p < pads.size(); ++p) {
+        if (pads[p] && (rumble_strength[p][0] || rumble_strength[p][1]))
+            SDL_RumbleGamepad(pads[p], 0, 0, 0);
+        rumble_strength[p] = {};
+    }
+}
+
+void Input::set_rumble_enabled(bool enabled) {
+    if (rumble_enabled == enabled) return;
+    rumble_enabled = enabled;
+    if (!enabled) stop_rumble();
 }
 
 Audio::~Audio() { if (stream) SDL_DestroyAudioStream(stream); }

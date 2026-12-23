@@ -49,6 +49,8 @@ struct Input {
     std::array<unsigned, RETROK_LAST> key_pulses{};
     retro_keyboard_callback keyboard{};
     bool pc98 = false, resume_block = false;
+    bool rumble_enabled = true;
+    std::array<std::array<uint16_t, 2>, 8> rumble_strength{};
     float mouse_x = 0, mouse_y = 0;
     SDL_MouseButtonFlags mouse_buttons = 0;
     float absolute_x = 0, absolute_y = 0;
@@ -68,6 +70,8 @@ struct Input {
                         bool aspect_already_rotated = false);
     int16_t state(unsigned port, unsigned device, unsigned index, unsigned id) const;
     bool rumble(unsigned port, retro_rumble_effect effect, uint16_t strength);
+    void set_rumble_enabled(bool enabled);
+    void stop_rumble();
     void swap_players(unsigned a, unsigned b);
     void leds();
     void release_keys();
@@ -123,7 +127,6 @@ struct Core {
     std::map<unsigned, std::vector<std::pair<std::string, unsigned>>> controllers;
     std::map<std::array<unsigned, 4>, std::string> input_descriptors;
     std::set<unsigned> unsupported;
-    std::array<std::array<uint16_t, 2>, 8> rumble_strength{};
     uint64_t frames = 0, video_frames = 0;
     double core_ms = 0;
     uint64_t last_frame_ns = 0;

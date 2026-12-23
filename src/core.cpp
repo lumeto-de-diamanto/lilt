@@ -112,6 +112,7 @@ Core* Core::current = nullptr;
 Core::Core(Settings& s, Video& v, Input& i) : settings(s), video(v), input(i) {
     if (current) throw std::runtime_error("Only one core may be active.");
     current = this;
+    input.set_rumble_enabled(settings.rumble);
 }
 
 Core::~Core() {
@@ -121,6 +122,7 @@ Core::~Core() {
 
 void Core::load(const fs::path& core_file, const fs::path& content_path) {
     unload();
+    input.set_rumble_enabled(settings.rumble);
     path = fs::absolute(core_file).lexically_normal();
     game = fs::absolute(content_path).lexically_normal();
     if (!fs::is_regular_file(game)) throw std::runtime_error("Game file not found: " + game.string());
@@ -224,6 +226,7 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
 }
 
 void Core::unload() {
+    input.stop_rumble();
     input.binding_settings = nullptr; input.binding_core.clear();
     if (!handle) { settings.activate_game({}); return; }
     std::string save_error;

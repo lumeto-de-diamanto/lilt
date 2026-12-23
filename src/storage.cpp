@@ -57,6 +57,7 @@ Settings::Settings(fs::path data) {
         fullscreen = j.value("fullscreen", true);
         fps = j.value("fps", false);
         pause_on_controller_disconnect = j.value("pause_on_controller_disconnect", true);
+        rumble = j.value("rumble", true);
         multitap = j.value("multitap", false);
         nes_multitap = j.value("nes_multitap", "auto");
         if (!valid_nes_multitap(nes_multitap)) throw std::runtime_error("Invalid NES multiplayer adapter.");
@@ -78,6 +79,7 @@ Settings::Settings(fs::path data) {
 
 void Settings::write() const {
     Json j{{"cores", cores.string()}, {"browse", browse.string()}, {"game_directory", game_directory.string()}, {"display", display},
+            {"rumble", rumble},
             {"pause_on_controller_disconnect", pause_on_controller_disconnect},
            {"fullscreen", fullscreen}, {"fps", fps}, {"multitap", multitap}, {"nes_multitap", nes_multitap},
             {"linear", linear}, {"ps1_analog", ps1_analog}, {"options", options},
@@ -135,6 +137,7 @@ Json Settings::general_value(const std::string& key) const {
     if (key == "fullscreen") return fullscreen;
     if (key == "fps") return fps;
     if (key == "pause_on_controller_disconnect") return pause_on_controller_disconnect;
+    if (key == "rumble") return rumble;
     if (key == "linear") return linear;
     if (key == "multitap") return multitap;
     if (key == "nes_multitap") return nes_multitap;
@@ -153,6 +156,7 @@ bool Settings::overridden(const std::string& key, bool option) const {
 }
 
 Json Settings::value(const std::string& key) const {
+    if (key == "rumble") return general_value(key); // A global hardware-output policy, not a game preference.
     // Compose old profiles without rewriting their independent overrides.
     if (int port = ps1_mode_port(key); port >= 0)
         return !value("ps1_analog_" + std::to_string(port)).get<bool>() ? "digital" :
@@ -164,6 +168,7 @@ Json Settings::value(const std::string& key) const {
 void Settings::set_value(const std::string& key, const Json& new_value, bool per_game) {
     auto original = general_value(key);
     if (original.type() != new_value.type()) throw std::runtime_error("Invalid setting type.");
+    if (key == "rumble" && per_game) throw std::runtime_error("Rumble can only be configured globally.");
     if (int port = ps1_mode_port(key); port >= 0) {
         auto mode = new_value.get<std::string>();
         if (mode != "digital" && mode != "dualshock" && mode != "forced_analog")
@@ -183,6 +188,7 @@ void Settings::set_value(const std::string& key, const Json& new_value, bool per
     else if (key == "fullscreen") fullscreen = new_value.get<bool>();
     else if (key == "fps") fps = new_value.get<bool>();
     else if (key == "pause_on_controller_disconnect") pause_on_controller_disconnect = new_value.get<bool>();
+    else if (key == "rumble") rumble = new_value.get<bool>();
     else if (key == "linear") linear = new_value.get<bool>();
     else if (key == "multitap") multitap = new_value.get<bool>();
     else if (key == "nes_multitap") nes_multitap = new_value.get<std::string>();

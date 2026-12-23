@@ -48,6 +48,7 @@ Menu::Menu(Settings& s, Video& v, Input& i, Core& c)
     : settings(s), video(v), input(i), core(c), last_game_browser(s.browser_start()),
       applied_display(s.display), applied_fullscreen(bool(SDL_GetWindowFlags(v.window) & SDL_WINDOW_FULLSCREEN)) {
     std::error_code error;
+    input.set_rumble_enabled(s.rumble);
     if (!s.game_directory.empty() && !fs::is_directory(s.game_directory, error))
         notify("Game directory is unavailable.", true);
     rebuild();
@@ -95,6 +96,7 @@ void Menu::pause(bool paused) {
     input.release_keys();
     if (!paused) input.resume_block = true;
     if (paused) {
+        input.stop_rumble();
         SDL_ShowCursor(); SDL_EnableScreenSaver();
         location = {}; history.clear(); rebuild();
     } else { SDL_HideCursor(); SDL_DisableScreenSaver(); }
@@ -113,6 +115,7 @@ void Menu::apply_settings(bool controllers) {
         applied_display = display;
         applied_fullscreen = fullscreen;
     }
+    input.set_rumble_enabled(settings.rumble);
     if (core.loaded) {
         core.refresh_options();
         if (controllers) core.configure_controllers();
@@ -497,12 +500,17 @@ void Menu::rebuild() {
             title = "Global settings";
             add_navigation("display", "Display", "Configure presentation and scaling.", Page::Display, per_game);
             if (!per_game) add_navigation("directories", "Directories", "Choose core, game and data locations.", Page::Directories);
-            if (!per_game) add_navigation("keyboard-mapping", "Keyboard to RetroPad",
+            if (!per_game) add_navigation("controller-settings", "Controllers",
+                "Configure rumble, disconnect behavior and keyboard input.", Page::ControllerSettings);
+            break;
+        case Page::ControllerSettings:
+            title = "Controller settings";
+            add_frontend("rumble", "Enable rumble",
+                "Allow controller vibration requested by games. Turning this off stops vibration immediately.", false);
+            add_frontend("pause_on_controller_disconnect", "Pause on controller disconnect",
+                "Pause gameplay when an assigned controller disconnects. Reconnecting never resumes automatically.", false);
+            add_navigation("keyboard-mapping", "Keyboard to RetroPad",
                 "Configure keyboard input for P1. Not used for PC-98.", Page::KeyboardMapping);
-            if (!per_game) {
-                add_frontend("pause_on_controller_disconnect", "Pause on controller disconnect",
-                    "Pause gameplay when an assigned controller disconnects. Reconnecting never resumes automatically.", false);
-            }
             break;
         case Page::Display: {
             title = "Display";

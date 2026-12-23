@@ -109,13 +109,16 @@ int main(int argc, char** argv) {
         struct SDLGuard { ~SDLGuard() { SDL_Quit(); } } sdl;
         Settings settings(temporary.path);
         settings.fullscreen = false;
+        settings.rumble = false;
         Video video(settings, true);
         Input input;
         Core core(settings, video, input);
+        check(!input.rumble_enabled, "persisted rumble Off not applied without a menu");
         auto game = temporary.path / "audio.buffer";
         std::ofstream(game) << "fixture";
         auto profiles = settings.profiles, bindings = settings.core_bindings;
         core.load(argv[1], game); // Used to fault inside the fixture's retro_load_game.
+        check(!input.rumble_enabled, "core load reenabled disabled rumble");
         auto options = settings.options; // Option registration itself installs fixture defaults.
         check(core.loaded && !core.buffer_status.callback, "null-on-load did not unregister");
         retro_audio_buffer_status_callback callback{buffer_report};
@@ -143,7 +146,9 @@ int main(int argc, char** argv) {
         check(Core::environment_cb(RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK, &callback),
               "register before reload");
         core.unload();
+        settings.rumble = true;
         core.load(argv[1], game);
+        check(input.rumble_enabled, "core reload ignored the global rumble policy");
         core.run();
         check(reports == 2 && !core.buffer_status.callback && core.loaded, "reload retained stale callback");
         core.unload();

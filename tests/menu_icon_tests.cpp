@@ -18,6 +18,9 @@ int main() {
         check(menu_frontend_icon("stop") == "player-stop", "Stop");
         check(menu_frontend_icon("reset") == "reload", "Reset");
         check(menu_frontend_icon("quit") == "power", "Quit");
+        check(menu_frontend_icon("controller-settings") == "device-gamepad-2", "Controller settings category");
+        check(menu_frontend_icon("rumble") == "rumble", "Global rumble");
+        check(menu_option_icon("mgba_libretro.so", "mgba_force_gbp") == "rumble", "Core rumble");
         check(menu_frontend_icon("unknown").empty(), "Unknown frontend action");
         check(menu_category_icon("/cores/DOLPHIN_LIBRETRO.SO", "interface") == "file-text", "Dolphin interface");
         check(menu_category_icon("dolphin_libretro.so", "core") == "cpu-2", "Processor category");

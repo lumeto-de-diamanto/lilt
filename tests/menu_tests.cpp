@@ -25,6 +25,13 @@ static void check(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
 }
 
+static std::array<Uint16, 2> rumble_output{};
+static unsigned rumble_calls = 0;
+static bool record_rumble(void*, Uint16 low, Uint16 high) {
+    rumble_output = {low, high}; ++rumble_calls;
+    return true;
+}
+
 struct Harness {
     Settings& settings;
     Video& video;
@@ -644,7 +651,23 @@ int main(int argc, char** argv) {
         check(h.state()["dropdown"].empty() && !settings.fps, "snug dropdown mouse choice");
         h.breadcrumbs({"Main menu", "Global settings", "Display"});
         h.main_menu(); h.hide_pointer();
-        h.choose("settings"); h.choose("pause_on_controller_disconnect");
+        h.choose("settings");
+        check(h.state()["ids"] == Json::array({"back", "display", "directories", "controller-settings"}),
+              "global controller settings were not grouped");
+        h.choose("controller-settings");
+        check(h.state()["title"] == "Controller settings" &&
+              h.state()["ids"] == Json::array({"back", "rumble", "pause_on_controller_disconnect", "keyboard-mapping"}) &&
+              h.state()["icons"] == Json::array({"", "rumble", "device-gamepad-2", "keyboard"}),
+              "controller settings layout or distinct semantic icons");
+        h.semantic_icons(); h.breadcrumbs({"Main menu", "Global settings", "Controllers"});
+        h.choose("rumble");
+        check(h.state()["dropdown"] == Json::array({"On", "Off"}) && h.state()["dropdown_selection"] == 0,
+              "rumble default/choices");
+        h.choice("Off");
+        check(!settings.rumble && !Settings(anchor).rumble && !input.rumble_enabled, "unloaded rumble Off persistence");
+        h.choose("rumble"); h.choice("On");
+        check(settings.rumble && Settings(anchor).rumble && input.rumble_enabled, "unloaded rumble On persistence");
+        h.choose("pause_on_controller_disconnect");
         check(h.state()["dropdown"] == Json::array({"On", "Off"}) && h.state()["dropdown_selection"] == 0,
               "disconnect pause default/choices");
         h.choice("Off");
@@ -658,15 +681,17 @@ int main(int argc, char** argv) {
         h.row_fill(340, action_focus);
         h.key(SDL_SCANCODE_DOWN); check(h.state()["selection"] == "start", "menu wrap downward");
         h.row_fill(340, action_idle);
-        h.choose("settings"); h.choose("keyboard-mapping"); h.choose("keybinding:r_right");
-        h.breadcrumbs({"Main menu", "Global settings", "Keyboard to RetroPad"});
+        h.choose("settings"); h.choose("controller-settings"); h.choose("keyboard-mapping"); h.choose("keybinding:r_right");
+        h.breadcrumbs({"Main menu", "Global settings", "Controllers", "Keyboard to RetroPad"});
         h.key(SDL_SCANCODE_UP);
         check(h.state()["scroll"].get<int>() > 0 && h.state()["dropdown_scroll"].get<int>() > 0,
               "unloaded focus test needs scrolled menu and dropdown");
         h.preserve_menu_focus();
         h.key(SDL_SCANCODE_LEFT); h.choose("back");
-        check(h.state()["title"] == "Global settings" && h.state()["selection"] == "keyboard-mapping",
+        check(h.state()["title"] == "Controller settings" && h.state()["selection"] == "keyboard-mapping",
               "unloaded focus lost parent navigation history");
+        h.breadcrumbs({"Main menu", "Global settings", "Controllers"});
+        h.choose("back");
         h.breadcrumbs({"Main menu", "Global settings"});
         h.choose("back"); h.hide_pointer();
         h.breadcrumbs({"Main menu"});
@@ -829,6 +854,7 @@ int main(int argc, char** argv) {
         pad.nbuttons = SDL_GAMEPAD_BUTTON_COUNT; pad.naxes = SDL_GAMEPAD_AXIS_COUNT;
         pad.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
         pad.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
+        pad.Rumble = record_rumble;
         auto id = SDL_AttachVirtualJoystick(&pad); check(id != 0, "attach pad");
         h.frame();
         check(h.state()["notifications"].get<int>() >= 1, "connection notification");
@@ -1108,6 +1134,37 @@ int main(int argc, char** argv) {
         h.focus("resume");
         check(settings.preferred_cores.at(Settings::game_identity(game)) == fixture.string(), "remembered core");
         {
+            retro_rumble_interface rumble{};
+            check(core.environment(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble) && rumble.set_rumble_state,
+                  "core rumble interface");
+            h.choose("settings"); h.choose("controller-settings"); h.choose("rumble");
+            check(rumble.set_rumble_state(0, RETRO_RUMBLE_STRONG, 12000) &&
+                  rumble.set_rumble_state(0, RETRO_RUMBLE_WEAK, 6000), "core rumble output");
+            h.choice("Off");
+            check(!input.rumble_enabled && rumble_output == std::array<Uint16, 2>{} &&
+                  input.rumble_strength[0] == std::array<uint16_t, 2>{} && !Settings(anchor).rumble,
+                  "loaded rumble Off did not stop/persist immediately");
+            auto calls = rumble_calls;
+            check(rumble.set_rumble_state(0, RETRO_RUMBLE_STRONG, 65535) && rumble_calls == calls,
+                  "core callback bypassed disabled rumble");
+            h.choose("rumble"); h.choice("On");
+            check(input.rumble_enabled && rumble_calls == calls, "rumble On replayed old motor strengths");
+            auto config = settings.config;
+            auto blocked = settings.root / "blocked-rumble-write"; fs::create_directories(blocked);
+            settings.config = blocked;
+            auto notices = h.state()["notifications"].get<unsigned>();
+            h.choose("rumble");
+            check(rumble.set_rumble_state(0, RETRO_RUMBLE_WEAK, 3000), "rumble before failed setting write");
+            h.choice("Off");
+            settings.config = config;
+            check(settings.rumble && input.rumble_enabled && rumble_output == std::array<Uint16, 2>{} &&
+                  input.rumble_strength[0] == std::array<uint16_t, 2>{} &&
+                  h.state()["notifications"] == notices + 1, "rumble rollback changed policy or replayed vibration");
+            check(rumble.set_rumble_state(0, RETRO_RUMBLE_STRONG, 4000), "rumble after rollback");
+            h.main_menu();
+            check(rumble_output == std::array<Uint16, 2>{}, "pausing left rumble active");
+        }
+        {
             auto joystick = SDL_GetGamepadJoystick(input.pads[0]);
             h.choose("controllers"); h.move_pad(0, 1);
             input.resume_block = false;
@@ -1162,7 +1219,10 @@ int main(int argc, char** argv) {
             h.choose("pergame"); h.choose("general");
             auto per_game_ids = h.state()["ids"];
             check(std::find(per_game_ids.begin(), per_game_ids.end(), Json("pause_on_controller_disconnect")) == per_game_ids.end(),
-                  "disconnect preference exposed as a per-game setting");
+                   "disconnect preference exposed as a per-game setting");
+            for (const char* key : {"controller-settings", "rumble", "keyboard-mapping"})
+                check(std::find(per_game_ids.begin(), per_game_ids.end(), Json(key)) == per_game_ids.end(),
+                      "global controller setting exposed per game");
             h.main_menu();
             auto desc = pad; desc.name = "Disconnect test controller";
             auto attach = [&] {
@@ -1219,7 +1279,7 @@ int main(int argc, char** argv) {
                 second = attach();
             }
             // Off remains global, persisted via the loaded settings menu.
-            h.main_menu(); h.choose("settings"); h.choose("pause_on_controller_disconnect"); h.choice("Off");
+            h.main_menu(); h.choose("settings"); h.choose("controller-settings"); h.choose("pause_on_controller_disconnect"); h.choice("Off");
             check(!Settings(anchor).pause_on_controller_disconnect, "loaded disconnect Off persistence");
             h.main_menu(); h.choose("resume");
             input.buttons[0] = 1; input.keys[RETROK_z] = true;
@@ -1248,7 +1308,7 @@ int main(int argc, char** argv) {
             h.window_focus(false);
             check(menu.menu && core.audio.muted, "disconnect Off disabled focus-loss safety");
             h.window_focus(true);
-            h.main_menu(); h.choose("settings"); h.choose("pause_on_controller_disconnect"); h.choice("On");
+            h.main_menu(); h.choose("settings"); h.choose("controller-settings"); h.choose("pause_on_controller_disconnect"); h.choice("On");
             check(Settings(anchor).pause_on_controller_disconnect && input.pads[0] == primary && !input.pads[1] &&
                   memory[20] == saved_byte && settings.profiles == profiles && settings.options == options &&
                   settings.core_bindings == bindings && settings.keyboard_bindings == keys,
@@ -1418,7 +1478,7 @@ int main(int argc, char** argv) {
             h.choose("binding:south"); h.choice("Default (North)");
             check(!settings.binding_overridden(core_id, 0) && settings.core_binding(core_id, 0) == "north",
                   "game Default does not inherit live core mapping");
-            h.main_menu(); h.choose("settings"); h.choose("keyboard-mapping"); h.choose("keybinding:l_up");
+            h.main_menu(); h.choose("settings"); h.choose("controller-settings"); h.choose("keyboard-mapping"); h.choose("keybinding:l_up");
             check(h.state()["dropdown_icons"][0] == "link" && h.state()["dropdown_icons"][1] == "zero-config" &&
                   h.state()["dropdown_icons"][2] == "", "keyboard destinations must remain plain text");
             auto keys = h.state()["dropdown"];
@@ -1720,8 +1780,11 @@ int main(int argc, char** argv) {
                 h.focus("binding:r_right");
                 check(h.state()["scroll"].get<int>() > 0, "input mapping list did not reveal final source");
                 menu.stop_game(); h.hide_pointer();
-                h.choose("settings"); h.choose("keyboard-mapping"); h.choose("keybinding:r_right");
+                h.choose("settings"); h.choose("controller-settings"); h.choose("keyboard-mapping"); h.choose("keybinding:r_right");
                 h.dropdown_size(); shot("keyboard-input-mapping"); h.key(SDL_SCANCODE_LEFT);
+                h.main_menu(); h.hide_pointer(); h.choose("settings"); h.choose("controller-settings");
+                h.semantic_icons(); shot("controller-settings");
+                h.choose("rumble"); h.dropdown_size(); shot("rumble-dropdown"); h.key(SDL_SCANCODE_LEFT);
                 h.main_menu(); h.hide_pointer(); h.choose("settings"); h.choose("display"); h.choose("fps");
                 h.arrow(190, MenuArrow::Left, muted);
                 h.arrow(340, MenuArrow::Down, highlight);
@@ -1910,7 +1973,11 @@ int main(int argc, char** argv) {
             h.main_menu(); h.choose("console"); h.choose("input-mapping"); h.choose("binding:south");
             check(h.state()["title"] == "RetroPad to core" && h.state()["dropdown"][0] == "Default (B)",
                   "mGBA input mapping inherited PC-98 mode or ignored core labels");
-            h.key(SDL_SCANCODE_LEFT); menu.stop_game(); h.frame();
+            h.key(SDL_SCANCODE_LEFT);
+            check(input.rumble(0, RETRO_RUMBLE_STRONG, 4000), "rumble before stopping core");
+            menu.stop_game(); h.frame();
+            check(rumble_output == std::array<Uint16, 2>{} &&
+                  input.rumble_strength[0] == std::array<uint16_t, 2>{}, "core unload retained vibration");
         }
         input.removed(id); SDL_DetachVirtualJoystick(id);
         std::cout << "PASS: menu centering/translucency, player badges, larger unboxed descriptions, navigation, dropdowns, profiles, discs, directories and notifications\n";

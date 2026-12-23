@@ -6,7 +6,15 @@ Core* Core::current = nullptr;
 struct LightRecord {
     Uint8 r = 0, g = 0, b = 0;
     int player = -1, calls = 0;
+    Uint16 low = 0, high = 0;
+    int rumble_calls = 0;
 };
+
+static bool record_rumble(void* data, Uint16 low, Uint16 high) {
+    auto& record = *static_cast<LightRecord*>(data);
+    record.low = low; record.high = high; ++record.rumble_calls;
+    return true;
+}
 
 static bool record_led(void* data, Uint8 r, Uint8 g, Uint8 b) {
     auto& record = *static_cast<LightRecord*>(data);
@@ -48,6 +56,7 @@ int main() {
             desc.name = "Lilt test controller";
             desc.userdata = &lights[0];
             desc.SetLED = record_led;
+            desc.Rumble = record_rumble;
             desc.SetPlayerIndex = record_player;
             SDL_VirtualJoystickTouchpadDesc touchpad{};
             touchpad.nfingers = 2;
@@ -138,6 +147,48 @@ int main() {
                 input.swap_players(8, 0); input.swap_players(0, 99);
                 check(input.pads == pads && input.identities == identities, "invalid move changed assignments");
             }
+            {
+                check(input.rumble_enabled, "rumble default On");
+                check(input.rumble(0, RETRO_RUMBLE_STRONG, 12000) &&
+                      input.rumble(0, RETRO_RUMBLE_WEAK, 6000), "both rumble motors");
+                check(lights[0].low == 12000 && lights[0].high == 6000, "motor strengths were not combined");
+                check(input.rumble(1, RETRO_RUMBLE_STRONG, 9000), "second player's rumble");
+                input.swap_players(0, 1);
+                check(input.rumble(1, RETRO_RUMBLE_WEAK, 3000) &&
+                      lights[0].low == 12000 && lights[0].high == 3000,
+                      "rumble cache did not follow the reassigned device");
+                input.set_rumble_enabled(false);
+                check(lights[0].low == 0 && lights[0].high == 0 && lights[1].low == 0 && lights[1].high == 0,
+                      "disabling rumble did not immediately stop both players");
+                auto calls = lights[0].rumble_calls + lights[1].rumble_calls;
+                check(input.rumble(0, RETRO_RUMBLE_STRONG, 65535) && input.rumble(1, RETRO_RUMBLE_WEAK, 65535) &&
+                      lights[0].rumble_calls + lights[1].rumble_calls == calls,
+                      "disabled rumble reached the devices");
+                for (const auto& motor : input.rumble_strength)
+                    check(motor[0] == 0 && motor[1] == 0, "disabled rumble retained a cached motor");
+                LightRecord connected_while_disabled;
+                auto extra = desc; extra.name = "Disabled rumble hotplug";
+                extra.userdata = &connected_while_disabled;
+                auto extra_id = SDL_AttachVirtualJoystick(&extra);
+                check(extra_id != 0, "attach while rumble disabled");
+                SDL_UpdateGamepads(); input.added(extra_id);
+                unsigned extra_slot = 0;
+                while (extra_slot < input.pads.size() &&
+                       (!input.pads[extra_slot] || SDL_GetGamepadID(input.pads[extra_slot]) != extra_id)) ++extra_slot;
+                check(extra_slot < input.pads.size() && input.rumble(extra_slot, RETRO_RUMBLE_STRONG, 65535) &&
+                      connected_while_disabled.rumble_calls == 0, "hotplug bypassed disabled rumble");
+                input.removed(extra_id); SDL_DetachVirtualJoystick(extra_id);
+                input.set_rumble_enabled(true);
+                check(lights[0].rumble_calls + lights[1].rumble_calls == calls, "reenabling replayed stale vibration");
+                check(input.rumble(1, RETRO_RUMBLE_WEAK, 2000) && lights[0].low == 0 && lights[0].high == 2000,
+                      "fresh rumble restored a stale strong motor");
+                check(!input.rumble(8, RETRO_RUMBLE_STRONG, 123) &&
+                      !input.rumble(7, RETRO_RUMBLE_WEAK, 123) &&
+                      !input.rumble(1, static_cast<retro_rumble_effect>(99), 123), "invalid rumble request accepted");
+                input.stop_rumble();
+                check(lights[0].low == 0 && lights[0].high == 0, "explicit stop did not clear both motors");
+                input.swap_players(0, 1);
+            }
             auto joystick = SDL_GetGamepadJoystick(input.pads[0]);
             check(SDL_GetNumGamepadTouchpads(input.pads[0]) == 1, "virtual touchpad capability");
             input.ds_touch.enabled = true;
@@ -186,8 +237,11 @@ int main() {
             check(matches(lights[0], 4) && lights[0].player == 4, "P5 lightbar color/index");
             check(input.state(4, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B), "P5 assignment");
             check(!input.state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B), "old slot cleared");
+            check(input.rumble(4, RETRO_RUMBLE_STRONG, 5000), "rumble before disconnect");
             input.removed(id);
             check(!input.pads[4] && !input.buttons[4], "hot-unplug clears input");
+            check(input.rumble_strength[4] == std::array<uint16_t, 2>{}, "hot-unplug retained rumble");
+            check(lights[0].low == 0 && lights[0].high == 0, "disconnect left a motor active");
             SDL_DetachVirtualJoystick(id);
             input.removed(second_id); SDL_DetachVirtualJoystick(second_id);
         }

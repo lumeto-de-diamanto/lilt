@@ -27,7 +27,7 @@ public:
 
 private:
     enum class Page { Main, Browser, Cores, Controllers, Settings, Display, Directories,
-                      Console, Options, PerGame, InputMapping, KeyboardMapping };
+                      Console, Options, PerGame, InputMapping, KeyboardMapping, ControllerSettings };
     struct Location {
         Page page = Page::Main;
         bool per_game = false;

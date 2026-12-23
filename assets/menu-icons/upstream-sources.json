@@ -1,5 +1,15 @@
 [
   {
+    "name": "rumble",
+    "derived_from": [
+      {
+        "name": "device-mobile-vibration",
+        "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/device-mobile-vibration.svg",
+        "sha256": "e9fcabd6ecc1533a3dcde6c6fe65a23207ab8061a85ecb3ba18a754f99c56828"
+      }
+    ]
+  },
+  {
     "name": "adjustments",
     "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/adjustments.svg",
     "sha256": "46ee742d7cdec46bacd05374a8322f6dae1ccca41b4e09e3c52456ef70af014d"

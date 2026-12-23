@@ -47,6 +47,7 @@ int main() {
         std::string line; std::getline(relocated, line);
         check(line == "fontfile = " + (root / "new/system/font.bmp").string(), "absolute config paths not relocated");
         Settings settings(root / "settings");
+        check(settings.rumble && settings.general_value("rumble") == true, "rumble default On");
         check(settings.pause_on_controller_disconnect &&
               settings.general_value("pause_on_controller_disconnect") == true, "disconnect pause default");
         // Old settings files without the new key must retain automatic pausing.
@@ -56,11 +57,16 @@ int main() {
             std::ofstream(legacy / "settings.json") << R"({"fps":true,"profiles":{}})";
             Settings loaded(legacy);
             check(loaded.pause_on_controller_disconnect && loaded.fps, "legacy disconnect pause default");
+            check(loaded.rumble, "legacy rumble default");
         }
         settings.set_value("pause_on_controller_disconnect", false);
+        settings.set_value("rumble", false);
         settings.fps = true; settings.display = "test"; settings.options["x"] = "y";
         settings.ps1_analog = {true, false}; settings.nes_multitap = "four_score"; settings.write();
         Settings roundtrip(root / "settings");
+        check(!roundtrip.rumble && roundtrip.value("rumble") == false, "rumble Off roundtrip");
+        roundtrip.set_value("rumble", true); roundtrip.write();
+        check(Settings(root / "settings").rumble, "rumble On roundtrip");
         check(!roundtrip.pause_on_controller_disconnect &&
               roundtrip.general_value("pause_on_controller_disconnect") == false, "disconnect Off roundtrip");
         roundtrip.set_value("pause_on_controller_disconnect", true);
@@ -93,6 +99,12 @@ int main() {
         profile_settings.options["fixture"] = "general";
         auto game_a = root / "games/a.cue", game_b = root / "games/b.cue";
         profile_settings.activate_game(game_a);
+        bool global_only = false;
+        try { profile_settings.set_value("rumble", false, true); } catch (...) { global_only = true; }
+        check(global_only && profile_settings.rumble && !profile_settings.overridden("rumble"), "rumble allowed a game override");
+        profile_settings.profiles[profile_settings.active_game]["frontend"]["rumble"] = false;
+        check(profile_settings.value("rumble") == true, "profile bypassed the global rumble policy");
+        profile_settings.profiles.clear();
         profile_settings.set_value("fps", true, true);
         profile_settings.set_value("ps1_analog_1", true, true);
         profile_settings.set_value("nes_multitap", "famicom", true);

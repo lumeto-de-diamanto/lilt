@@ -243,14 +243,14 @@ when saved to disk. Firmware uses `binary`; disc/drive behavior uses `disc`.
 ### `device-gamepad-2`
 
 Use for controllers, controller modes and behavior, and generic RetroPad/input
-mapping navigation. Examples include rumble, stick deadzones, controller
+mapping navigation. Examples include stick deadzones, controller
 orientation and controller-disconnect policy. Wii remotes as controllers also
 use this icon.
 
 Individual RetroPad inputs use their custom `input-*` glyphs. Controller ports
 use `usb`; multitaps use `arrows-split-2`; remote motion/IR behavior uses
 `hand-move`. Console settings use `box`, not a controller icon. Controller
-batteries use `battery-vertical`.
+batteries use `battery-vertical`; rumble uses `rumble`.
 
 ### `device-tv`
 
@@ -513,6 +513,14 @@ Explicit internal/output resolution, downsampling and output-resampling
 controls use `box-margin`. Fullscreen uses `maximize`; image proportions use
 `aspect-ratio`. The fact that several of these affect a resized image does not
 make them the same operation.
+
+### `rumble`
+
+Use for controller vibration: the global Enable rumble switch, core rumble
+enablement, vibration strength and vibration bias.
+
+Ordinary controllers and disconnect behavior keep `device-gamepad-2`.
+Do not use it for motion sensors or pointing, which use `hand-move`.
 
 ### `settings`
 
