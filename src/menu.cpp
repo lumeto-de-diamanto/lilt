@@ -614,7 +614,7 @@ void Menu::rebuild() {
                     auto name = entry.path().filename().string();
                     if (!picker && name.starts_with(".")) continue;
                     auto ext = lower(entry.path().extension().string());
-                    if (!directory && (ext == ".bin" || ext == ".png" || ext == ".cfg" || ext == ".srm" || ext == ".rtc")) continue;
+                    if (!directory && (ext == ".png" || ext == ".cfg" || ext == ".srm" || ext == ".sav" || ext == ".rtc")) continue;
                     if (!directory && !entry.is_regular_file(error)) continue;
                     entries.emplace_back(entry.path(), directory);
                 }
