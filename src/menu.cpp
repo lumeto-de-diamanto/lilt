@@ -998,9 +998,11 @@ void Menu::draw_background(ImDrawList* d) {
     if (scale <= 0) return;
     // Use the entire viewport, not the centered 1280×720 layout: otherwise flakes
     // appear/disappear visibly inside the margins of tall or ultrawide windows.
+    // Flakes live in normalized viewport coordinates, so a resize rescales the
+    // same snowfall without causing viewport-boundary spawns or despawns.
     snow.advance(ImGui::GetIO().DeltaTime, size.x / scale, size.y / scale);
     for (const auto& flake : snow.flakes())
-        d->AddCircleFilled({flake.x * scale, flake.y * scale}, flake.radius * scale,
+        d->AddCircleFilled({flake.x * size.x, flake.y * size.y}, flake.radius * scale,
                            IM_COL32(221, 241, 248, flake.opacity));
 }
 
