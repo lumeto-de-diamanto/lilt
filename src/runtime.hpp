@@ -27,6 +27,8 @@ struct Video {
     ~Video();
     bool request_hardware(retro_hw_render_callback& request);
     void start_hardware(const retro_game_geometry& geometry);
+    bool resize_hardware(const retro_game_geometry& geometry);
+    void reset_hardware_resources();
     void stop_hardware();
     void begin_core();
     void end_core();
@@ -141,6 +143,7 @@ struct Core {
     std::vector<OptionCategory> categories;
     std::map<std::string, std::string> active_options;
     bool updating_options = false;
+    bool updating_av = false;
     bool controllers_dirty = false; // Apply topology changes before the next core frame.
     std::map<unsigned, std::vector<std::pair<std::string, unsigned>>> controllers;
     std::map<std::array<unsigned, 4>, std::string> input_descriptors;

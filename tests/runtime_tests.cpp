@@ -252,6 +252,84 @@ static void fps_overlay_test(const fs::path& shots) {
     glViewport(old_viewport[0], old_viewport[1], old_viewport[2], old_viewport[3]);
 }
 
+static void hardware_resize_test(Settings& settings, Video& video, Input& input, const fs::path& fixture, bool cached) {
+    auto game = settings.root / (cached ? "dynamic.hw-resize-cached" : "dynamic.hw-resize");
+    std::ofstream(game) << "fixture";
+    Core core(settings, video, input);
+    core.load(fixture, game);
+    auto context = video.core;
+    auto framebuffer = video.framebuffer;
+    auto ram = static_cast<unsigned char*>(core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+    unsigned resets = 1;
+    check(ram[8] == 1 && ram[9] == 0, "hardware fixture initial context lifecycle");
+    auto verify = [&](unsigned w, unsigned h, unsigned max_w, unsigned max_h) {
+        check(video.width == w && video.height == h && video.texture_w == max_w && video.texture_h == max_h &&
+              core.av.geometry.base_width == w && core.av.geometry.base_height == h &&
+              core.av.geometry.max_width == max_w && core.av.geometry.max_height == max_h,
+              "dynamic hardware dimensions not applied synchronously");
+        check(video.core == context && video.framebuffer == framebuffer && ram[8] == resets && ram[9] == resets - 1 &&
+              !ram[15] && SDL_GL_GetCurrentContext() == video.frontend,
+              "resize context/FBO, resource lifecycle, nested update or context restoration");
+        glBindTexture(GL_TEXTURE_2D, video.texture);
+        GLint tw = 0, th = 0;
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &tw);
+        glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &th);
+        check(tw == int(max_w) && th == int(max_h), "color attachment storage not resized");
+        std::vector<unsigned char> pixels(size_t(max_w) * max_h * 4);
+        glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+        for (unsigned y : {h / 4, h * 3 / 4}) for (unsigned x : {0u, w - 1}) {
+            auto* p = pixels.data() + (size_t(y) * max_w + x) * 4;
+            bool green = y >= h / 2;
+            check(p[0] == (green ? 0 : 255) && p[1] == (green ? 255 : 0) && p[2] == 0,
+                  "same-frame resized hardware output clipped or corrupted");
+        }
+        video.begin_core();
+        GLint old_depth = 0, dw = 0, dh = 0;
+        glGetIntegerv(GL_RENDERBUFFER_BINDING, &old_depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, video.depth);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_WIDTH, &dw);
+        glGetRenderbufferParameteriv(GL_RENDERBUFFER, GL_RENDERBUFFER_HEIGHT, &dh);
+        glBindRenderbuffer(GL_RENDERBUFFER, GLuint(old_depth));
+        video.end_core();
+        check(dw == int(max_w) && dh == int(max_h), "depth/stencil attachment storage not resized");
+        check(glGetError() == GL_NO_ERROR && core.callback_error.empty(), "hardware resize GL/callback error");
+    };
+    core.run(); verify(64, 48, 96, 80);
+    for (const char* mode : {"grow", "same", "shrink", "geometry", "invalid", "grow", "initial", "timing"}) {
+        auto texture = video.texture, depth = video.depth;
+        core.change_option("fixture_hw_size", mode);
+        core.run(); // AV update and the larger video submission occur inside this call.
+        if (!cached && (std::string_view(mode) == "grow" || std::string_view(mode) == "shrink" ||
+                        std::string_view(mode) == "initial")) ++resets;
+        bool invalid = std::string_view(mode) == "invalid";
+        check(bool(ram[10]) != invalid && ram[11], "resize rejection or core GL state preservation");
+        if (std::string_view(mode) == "grow" || std::string_view(mode) == "same") verify(160, 120, 192, 160);
+        else if (std::string_view(mode) == "shrink") verify(32, 24, 48, 40);
+        else if (std::string_view(mode) == "initial" || std::string_view(mode) == "timing") verify(64, 48, 96, 80);
+        else verify(40, 30, 48, 40);
+        if (std::string_view(mode) == "same" || std::string_view(mode) == "geometry" ||
+            std::string_view(mode) == "timing" || invalid)
+            check(video.texture == texture && video.depth == depth, "unchanged/rejected dimensions replaced storage");
+    }
+    check(core.av.timing.fps == 50 && core.av.timing.sample_rate == 48000 && core.audio.rate == 48000,
+          "timing-only AV update did not reach scheduler/audio");
+    auto previous = core.av;
+    for (double fps : {0., -1., std::numeric_limits<double>::infinity(),
+                       std::numeric_limits<double>::quiet_NaN()}) {
+        auto invalid = previous; invalid.timing.fps = fps;
+        check(!core.environment(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &invalid) &&
+              core.av.timing.fps == previous.timing.fps, "invalid AV timing changed live state");
+    }
+    for (double rate : {0., 7999., 384001., std::numeric_limits<double>::infinity(),
+                        std::numeric_limits<double>::quiet_NaN()}) {
+        auto invalid = previous; invalid.timing.sample_rate = rate;
+        check(!core.environment(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &invalid) &&
+              core.av.timing.sample_rate == previous.timing.sample_rate, "invalid AV sample rate changed live state");
+    }
+    check(!core.environment(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, nullptr), "null AV update accepted");
+    core.unload();
+}
+
 static void reset_test(Settings& settings, Video& video, Input& input, const fs::path& fixture) {
     auto contents = [](const fs::path& path) {
         std::ifstream stream(path, std::ios::binary);
@@ -537,8 +615,9 @@ int main(int argc, char** argv) {
         lightbar_startup_test(settings, video, input, argv[1]);
         binding_runtime_test(settings, video, input, argv[1]);
         geometry_callback_test(settings, video, input, argv[1]);
+        for (bool cached : {true, false}) hardware_resize_test(settings, video, input, argv[1], cached);
         reset_test(settings, video, input, argv[1]);
-        std::cout << "PASS: native pixels, geometry/rotation/DPI, fitted FPS overlay, startup lightbar resync, core startup/reload/reset, cursor and PS1 analog input\n";
+        std::cout << "PASS: native pixels, geometry/rotation/DPI, hardware resizing/lifecycle, fitted FPS overlay, startup lightbar resync, core startup/reload/reset, cursor and PS1 analog input\n";
         return 0;
     } catch (const std::exception& e) {
         std::cerr << "Runtime test: " << e.what() << '\n';

@@ -169,35 +169,113 @@ bool Video::request_hardware(retro_hw_render_callback& request) {
 
 void Video::start_hardware(const retro_game_geometry& geometry) {
     if (!hardware) return;
-    SDL_GL_MakeCurrent(window, core);
-    texture_w = std::max(geometry.max_width, geometry.base_width);
-    texture_h = std::max(geometry.max_height, geometry.base_height);
+    begin_core();
+    try {
+        if (!resize_hardware(geometry))
+            throw std::runtime_error("Core requested unsupported framebuffer dimensions.");
+        if (hw.context_reset) hw.context_reset();
+    } catch (...) { end_core(); throw; }
+    end_core();
+}
+
+bool Video::resize_hardware(const retro_game_geometry& geometry) {
+    if (!hardware) return true;
+    unsigned w = std::max(geometry.max_width, geometry.base_width);
+    unsigned h = std::max(geometry.max_height, geometry.base_height);
+    if (!w || !h) return false;
+    if (framebuffer && w == texture_w && h == texture_h) return true;
+    bool switched = SDL_GL_GetCurrentContext() != core;
+    if (switched) begin_core();
+    struct ContextGuard {
+        Video& video; bool switched;
+        ~ContextGuard() { if (switched) video.end_core(); }
+    } context{*this, switched};
     GLint maximum = 0;
     glGetIntegerv(GL_MAX_TEXTURE_SIZE, &maximum);
-    if (!texture_w || !texture_h || texture_w > unsigned(maximum) || texture_h > unsigned(maximum))
-        throw std::runtime_error("Core requested unsupported framebuffer dimensions.");
-    glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
-    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, texture_w, texture_h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    if (hw.depth || hw.stencil) {
+        GLint renderbuffer_maximum = 0;
+        glGetIntegerv(GL_MAX_RENDERBUFFER_SIZE, &renderbuffer_maximum);
+        maximum = std::min(maximum, renderbuffer_maximum);
+    }
+    if (w > unsigned(maximum) || h > unsigned(maximum)) return false;
+    // AV updates occur inside retro_run. Leave the core's context and bindings
+    // intact; resizing frontend attachments is not a hardware-context reset.
+    struct Bindings {
+        GLint draw = 0, read = 0, texture = 0, depth = 0, unpack = 0;
+        Bindings() {
+            glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+            glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+            glGetIntegerv(GL_RENDERBUFFER_BINDING, &depth);
+            glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unpack);
+        }
+        ~Bindings() {
+            glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(draw));
+            glBindFramebuffer(GL_READ_FRAMEBUFFER, GLuint(read));
+            glBindTexture(GL_TEXTURE_2D, GLuint(texture));
+            glBindRenderbuffer(GL_RENDERBUFFER, GLuint(depth));
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, GLuint(unpack));
+        }
+    } bindings;
+    struct Buffers {
+        GLuint texture = 0, depth = 0, framebuffer = 0;
+        ~Buffers() {
+            if (framebuffer) glDeleteFramebuffers(1, &framebuffer);
+            if (depth) glDeleteRenderbuffers(1, &depth);
+            if (texture) glDeleteTextures(1, &texture);
+        }
+    } next;
+    // Build and validate replacements before touching the live framebuffer.
+    glGenTextures(1, &next.texture);
+    glBindTexture(GL_TEXTURE_2D, next.texture);
+    glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_SWIZZLE_A, GL_ONE);
-    glGenFramebuffers(1, &framebuffer);
-    glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
-    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+    glGenFramebuffers(1, &next.framebuffer);
+    glBindFramebuffer(GL_FRAMEBUFFER, next.framebuffer);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, next.texture, 0);
     if (hw.depth || hw.stencil) {
-        glGenRenderbuffers(1, &depth);
-        glBindRenderbuffer(GL_RENDERBUFFER, depth);
-        glRenderbufferStorage(GL_RENDERBUFFER, hw.stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24, texture_w, texture_h);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, hw.stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, depth);
+        glGenRenderbuffers(1, &next.depth);
+        glBindRenderbuffer(GL_RENDERBUFFER, next.depth);
+        glRenderbufferStorage(GL_RENDERBUFFER, hw.stencil ? GL_DEPTH24_STENCIL8 : GL_DEPTH_COMPONENT24, w, h);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, hw.stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+            GL_RENDERBUFFER, next.depth);
     }
-    if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE)
-        throw std::runtime_error("Core framebuffer is incomplete.");
-    glBindFramebuffer(GL_FRAMEBUFFER, 0);
-    if (hw.context_reset) hw.context_reset();
-    end_core();
+    if (!next.texture || !next.framebuffer || ((hw.depth || hw.stencil) && !next.depth) ||
+        glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) return false;
+    if (framebuffer) {
+        // Keep the FBO name stable, including when it is already bound by a core.
+        glBindFramebuffer(GL_FRAMEBUFFER, framebuffer);
+        glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, next.texture, 0);
+        if (hw.depth || hw.stencil)
+            glFramebufferRenderbuffer(GL_FRAMEBUFFER, hw.stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
+                GL_RENDERBUFFER, next.depth);
+    } else std::swap(framebuffer, next.framebuffer);
+    if (texture && GLuint(bindings.texture) == texture) bindings.texture = GLint(next.texture);
+    if (depth && GLuint(bindings.depth) == depth) bindings.depth = GLint(next.depth);
+    std::swap(texture, next.texture);
+    std::swap(depth, next.depth);
+    texture_w = w; texture_h = h;
+    width = height = 0; // No image has been submitted into the new storage yet.
+    return true;
+}
+
+void Video::reset_hardware_resources() {
+    if (!hardware || !hw.context_destroy || !hw.context_reset) return;
+    bool switched = SDL_GL_GetCurrentContext() != core;
+    if (switched) begin_core();
+    try {
+        // Some cores (including SwanStation) rely on this lifecycle to rebuild
+        // their own resolution-dependent resources after a maximum-size change.
+        // The shared SDL context itself need not be replaced.
+        hw.context_destroy();
+        hw.context_reset();
+    } catch (...) { if (switched) end_core(); throw; }
+    if (switched) end_core();
 }
 
 void Video::begin_core() {

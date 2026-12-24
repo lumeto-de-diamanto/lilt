@@ -20,6 +20,10 @@ static std::array<uint32_t, 68 * 48> pixels32;
 static std::array<uint16_t, 68 * 48> pixels16;
 static retro_hw_render_callback hw{};
 static bool hardware = false, context_live = false;
+static bool hardware_resize = false;
+static std::string hardware_size;
+static retro_system_av_info hardware_av{}, hardware_requested_av{};
+static unsigned hardware_render_width = 64, hardware_render_height = 48;
 static bool initialized = false;
 static std::array<unsigned, 2> devices{};
 static unsigned disc_index = 0;
@@ -98,7 +102,10 @@ void retro_set_input_state(retro_input_state_t callback) { require_initialized()
 void retro_init() {
     initialized = true;
     video = nullptr; audio = nullptr; poll = nullptr; input = nullptr;
-    frame = 0; ram.fill(0); devices.fill(0); hardware = context_live = false; disc_index = 0; disc_ejected = false;
+    frame = 0; ram.fill(0); devices.fill(0); hardware = context_live = hardware_resize = false;
+    hardware_size = "initial"; hardware_av = {{64, 48, 96, 80, 4.f / 3.f}, {56.4, 44100}};
+    hardware_requested_av = hardware_av; hardware_render_width = 64; hardware_render_height = 48;
+    disc_index = 0; disc_ejected = false;
 }
 void retro_deinit() { initialized = false; }
 unsigned retro_api_version() { return RETRO_API_VERSION; }
@@ -117,12 +124,31 @@ bool retro_load_game(const retro_game_info* game) {
     if (std::strstr(game->path, ".menu")) menu_options();
     if (std::strstr(game->path, ".hw")) {
         hardware = true;
+        hardware_resize = std::strstr(game->path, ".hw-resize");
+        if (hardware_resize) {
+            static retro_variable sizes[]{
+                {"fixture_hw_size", "Hardware size; initial|grow|shrink|same|geometry|invalid|timing"}, {}};
+            environment(RETRO_ENVIRONMENT_SET_VARIABLES, sizes);
+        }
         hw = {};
         hw.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
         hw.version_major = 3; hw.version_minor = 3; hw.bottom_left_origin = true;
         hw.depth = true; hw.stencil = true;
-        hw.context_reset = []() { context_live = true; };
-        hw.context_destroy = []() { context_live = false; };
+        hw.cache_context = std::strstr(game->path, ".hw-resize-cached");
+        hw.context_reset = []() {
+            context_live = true; ++ram[8];
+            hardware_render_width = hardware_requested_av.geometry.base_width;
+            hardware_render_height = hardware_requested_av.geometry.base_height;
+            if (hardware_resize && ram[8] > 1) {
+                // Renderer rebuilding can issue temporary geometry/AV updates.
+                // A nested AV resize must not recurse or replace the outer one.
+                retro_game_geometry temporary{1, 1, 1, 1, 1};
+                environment(RETRO_ENVIRONMENT_SET_GEOMETRY, &temporary);
+                auto nested = hardware_requested_av; nested.geometry.max_width += 128;
+                ram[15] |= environment(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &nested);
+            }
+        };
+        hw.context_destroy = []() { context_live = false; ++ram[9]; };
         return environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw);
     }
     format = std::strstr(game->path, ".565") ? RETRO_PIXEL_FORMAT_RGB565 :
@@ -174,18 +200,88 @@ void retro_run() {
     ram[21] = input(0, RETRO_DEVICE_KEYBOARD, 0, RETROK_KP8);
     if (hardware) {
         if (!context_live) return;
+        if (hardware_resize) {
+            retro_variable size{"fixture_hw_size", nullptr};
+            environment(RETRO_ENVIRONMENT_GET_VARIABLE, &size);
+            if (size.value && hardware_size != size.value) {
+                hardware_size = size.value;
+                auto next = hardware_av;
+                bool geometry_only = hardware_size == "geometry";
+                if (hardware_size == "grow") next.geometry = {160, 120, 192, 160, 4.f / 3.f};
+                else if (hardware_size == "shrink") next.geometry = {32, 24, 48, 40, 4.f / 3.f};
+                else if (geometry_only) next.geometry = {40, 30, 1, 1, 4.f / 3.f};
+                else if (hardware_size == "invalid") next.geometry.max_width = ~0u;
+                else if (hardware_size == "initial") next.geometry = {64, 48, 96, 80, 4.f / 3.f};
+                else if (hardware_size == "timing") next.timing = {50, 48000};
+                // Non-default core-owned bindings catch accidental context
+                // switches, leaked bindings, and allocation through a bound PBO.
+                GLuint textures[1]{}, buffers[1]{}, renderbuffers[1]{}, fbos[2]{};
+                GLint active = 0; glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+                glActiveTexture(GL_TEXTURE3);
+                glGenTextures(1, textures); glBindTexture(GL_TEXTURE_2D, textures[0]);
+                glGenBuffers(1, buffers); glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffers[0]);
+                glBufferData(GL_PIXEL_UNPACK_BUFFER, 1, nullptr, GL_STATIC_DRAW);
+                glGenRenderbuffers(1, renderbuffers); glBindRenderbuffer(GL_RENDERBUFFER, renderbuffers[0]);
+                glGenFramebuffers(2, fbos);
+                glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[0]);
+                glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[1]);
+                if (hardware_size == "grow")
+                    glBindFramebuffer(GL_DRAW_FRAMEBUFFER, GLuint(hw.get_current_framebuffer()));
+                glViewport(17, 19, 23, 29);
+                glEnable(GL_SCISSOR_TEST); glScissor(5, 7, 11, 13);
+                auto bindings = [] {
+                    std::array<GLint, 15> state{};
+                    glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &state[0]);
+                    glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &state[1]);
+                    glGetIntegerv(GL_TEXTURE_BINDING_2D, &state[2]);
+                    glGetIntegerv(GL_RENDERBUFFER_BINDING, &state[3]);
+                    glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &state[4]);
+                    glGetIntegerv(GL_ACTIVE_TEXTURE, &state[5]);
+                    glGetIntegerv(GL_VIEWPORT, &state[6]);
+                    glGetIntegerv(GL_SCISSOR_BOX, &state[10]);
+                    state[14] = glIsEnabled(GL_SCISSOR_TEST);
+                    return state;
+                };
+                auto before = bindings();
+                hardware_requested_av = next;
+                bool accepted = environment(geometry_only ? RETRO_ENVIRONMENT_SET_GEOMETRY :
+                    RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, geometry_only ? static_cast<void*>(&next.geometry) : &next);
+                ram[10] = accepted;
+                ram[11] = before == bindings() && glIsTexture(textures[0]) && context_live;
+                glDeleteFramebuffers(2, fbos);
+                glDeleteRenderbuffers(1, renderbuffers);
+                glDeleteBuffers(1, buffers);
+                glDeleteTextures(1, textures);
+                glActiveTexture(GLenum(active));
+                if (accepted) {
+                    if (geometry_only) {
+                        next.geometry.max_width = hardware_av.geometry.max_width;
+                        next.geometry.max_height = hardware_av.geometry.max_height;
+                    }
+                    hardware_av = next;
+                    if (hw.cache_context || geometry_only) {
+                        hardware_render_width = next.geometry.base_width;
+                        hardware_render_height = next.geometry.base_height;
+                    }
+                }
+            }
+        }
+        // Non-cached cores model SwanStation: only context_reset rebuilds the
+        // internal-resolution resources after an AV maximum-size change.
+        unsigned w = hardware_resize ? hardware_render_width : 64;
+        unsigned h = hardware_resize ? hardware_render_height : 48;
         glBindFramebuffer(GL_FRAMEBUFFER, GLuint(hw.get_current_framebuffer()));
-        glViewport(0, 0, 64, 48);
+        glViewport(0, 0, w, h);
         glDisable(GL_SCISSOR_TEST);
         // Poison the unused FBO area. Sampling outside 64x48 must never reveal it.
         glClearColor(1, 0, 1, 0);
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
-        glEnable(GL_SCISSOR_TEST); glScissor(0, 0, 64, 48);
+        glEnable(GL_SCISSOR_TEST); glScissor(0, 0, w, h);
         glClearColor(1, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
-        glScissor(0, 24, 64, 24);
+        glScissor(0, h / 2, w, h - h / 2);
         glClearColor(0, 1, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
         glDisable(GL_SCISSOR_TEST);
-        video(RETRO_HW_FRAME_BUFFER_VALID, 64, 48, 0);
+        video(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);
         std::array<int16_t, 1564> sound{};
         audio(sound.data(), 782);
         ++frame;

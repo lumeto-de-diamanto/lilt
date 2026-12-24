@@ -567,7 +567,9 @@ int main(int argc, char** argv) {
         auto game = games / "Alpha.menu";
         std::ofstream(game) << "fixture";
         for (unsigned n = 0; n < 24; ++n) std::ofstream(games / ("Other" + std::to_string(n) + ".menu")) << "fixture";
-        std::ofstream(games / "hidden.bin") << "sidecar";
+        std::ofstream(games / "Standalone.bin") << "fixture ROM";
+        for (const char* file : {"cover.png", "settings.cfg", "save.srm", "save.sav", "clock.rtc"})
+            std::ofstream(games / file) << "sidecar";
         std::ofstream(games / ".hidden.menu") << "hidden";
         if (std::getenv("WAYLAND_DISPLAY")) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
         SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
@@ -1097,8 +1099,11 @@ int main(int argc, char** argv) {
         h.breadcrumbs({"Main menu", "Start game"});
         check(h.state()["rows"][0] == "Back", "browser back row");
         auto browser_state = h.state();
-        check(std::find(browser_state["ids"].begin(), browser_state["ids"].end(), Json((games / "hidden.bin").string())) ==
-              browser_state["ids"].end(), "sidecar visible");
+        check(std::find(browser_state["ids"].begin(), browser_state["ids"].end(), Json((games / "Standalone.bin").string())) !=
+              browser_state["ids"].end(), "standalone BIN ROM hidden");
+        for (const char* file : {"cover.png", "settings.cfg", "save.srm", "save.sav", "clock.rtc", ".hidden.menu"})
+            check(std::find(browser_state["ids"].begin(), browser_state["ids"].end(), Json((games / file).string())) ==
+                  browser_state["ids"].end(), "sidecar/hidden file visible");
         h.mouse(1055, 580, false);
         h.mouse(1055, 580, false, -2);
         check(h.state()["scroll"].get<int>() > 0, "mouse wheel did not scroll");

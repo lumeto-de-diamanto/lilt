@@ -635,12 +635,41 @@ bool Core::environment(unsigned cmd, void* data) {
             for (auto d = static_cast<retro_input_descriptor*>(data); d && d->description; ++d)
                 if (d->port < 8) input_descriptors[{d->port, d->device & RETRO_DEVICE_MASK, d->index, d->id}] = d->description;
             return true;
-        case RETRO_ENVIRONMENT_SET_GEOMETRY:
-            av.geometry = *static_cast<retro_game_geometry*>(data); return true;
-        case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO:
-            av = *static_cast<retro_system_av_info*>(data);
-            if (loaded) audio.open(av.timing.sample_rate);
+        case RETRO_ENVIRONMENT_SET_GEOMETRY: {
+            const auto& geometry = *static_cast<const retro_game_geometry*>(data);
+            // Libretro explicitly ignores max dimensions on this cheap path.
+            av.geometry.base_width = geometry.base_width;
+            av.geometry.base_height = geometry.base_height;
+            av.geometry.aspect_ratio = geometry.aspect_ratio;
             return true;
+        }
+        case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: {
+            if (!data || updating_av) return false;
+            auto next = *static_cast<const retro_system_av_info*>(data);
+            if (!std::isfinite(next.timing.fps) || next.timing.fps < 1 || next.timing.fps > 1000 ||
+                !std::isfinite(next.timing.sample_rate) || next.timing.sample_rate < 8000 ||
+                next.timing.sample_rate > 384000) return false;
+            bool resized = false;
+            if (loaded) {
+                // The core may render at the new size in this very retro_run.
+                // Do not publish dimensions we rejected.
+                resized = video.framebuffer &&
+                    (video.texture_w != std::max(next.geometry.max_width, next.geometry.base_width) ||
+                     video.texture_h != std::max(next.geometry.max_height, next.geometry.base_height));
+                if (video.framebuffer && !video.resize_hardware(next.geometry)) return false;
+                audio.open(next.timing.sample_rate);
+            }
+            av = next;
+            if (resized && !video.hw.cache_context && video.hw.context_destroy && video.hw.context_reset) {
+                // Destroy/reset can temporarily switch renderers and make
+                // nested AV/geometry requests. Keep this resize authoritative.
+                updating_av = true;
+                struct Guard { bool& value; ~Guard() { value = false; } } guard{updating_av};
+                video.reset_hardware_resources();
+                av = next;
+            }
+            return true;
+        }
         case RETRO_ENVIRONMENT_SET_HW_RENDER:
             return video.request_hardware(*static_cast<retro_hw_render_callback*>(data));
         case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
