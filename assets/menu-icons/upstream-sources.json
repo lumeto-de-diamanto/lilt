@@ -1,6 +1,8 @@
 [
   {
     "name": "rumble",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later",
     "derived_from": [
       {
         "name": "device-mobile-vibration",
@@ -65,11 +67,6 @@
     "sha256": "99b69103580d06e50c254b77f99447b43307bb423548451fbd6933bad7b6f739"
   },
   {
-    "name": "bow",
-    "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/bow.svg",
-    "sha256": "22fce818170b48b6dc1191f6f8b196bcde7f47cda763937d1d9fb4731d0518d3"
-  },
-  {
     "name": "box",
     "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/box.svg",
     "sha256": "9c41c0236687a8ffa1c00e7de7c6a1c55bef1073c8adaf2c277f6f36f4552a8f"
@@ -98,6 +95,16 @@
     "name": "clock",
     "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/clock.svg",
     "sha256": "971b0b2d3b5b17ae240cd3aac1a09710ab680d8c41900f1a37a0e430994d7fda"
+  },
+  {
+    "name": "console",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "controller-port",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
   },
   {
     "name": "cpu",
@@ -185,11 +192,6 @@
     "sha256": "4b7233a0271301e0e6fe0f9734881e8687c549b85cb451b7b71d11c90f5424f1"
   },
   {
-    "name": "gizmo",
-    "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/gizmo.svg",
-    "sha256": "840a4b9caa0218a305f8345efe5cb9ce5da59f2ef2e9e037c4ac5a2157d406bd"
-  },
-  {
     "name": "globe",
     "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/globe.svg",
     "sha256": "fa29a2387c8396d965226314b345df1c980566425be512742e1d76fc4367f66a"
@@ -205,9 +207,124 @@
     "sha256": "833922a29f43ff0aeabadf7bd49cac5995e95008b3c6a5dd2bd581ff56f49fb3"
   },
   {
-    "name": "hand-move",
-    "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/hand-move.svg",
-    "sha256": "80806392ea9120687c65dbfb00f0a7ab21982468b498bd093c6e1f6e80791739"
+    "name": "input:down",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:east",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:l",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:l2",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:l_down",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:l_left",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:l_right",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:l_thumb",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:l_up",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:left",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:north",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:r",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:r2",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:r_down",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:r_left",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:r_right",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:r_thumb",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:r_up",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:right",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:select",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:south",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:start",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:up",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
+  },
+  {
+    "name": "input:west",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
   },
   {
     "name": "keyboard",
@@ -223,6 +340,11 @@
     "name": "language",
     "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/language.svg",
     "sha256": "136a28663951c55cc2260526288011b1717fe1ec991f5ef51d6352b667cb0ab3"
+  },
+  {
+    "name": "light-gun",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
   },
   {
     "name": "link",
@@ -243,6 +365,11 @@
     "name": "microphone",
     "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/microphone.svg",
     "sha256": "21aacc5c6cc7b28b03a179053a7aaf69eb6d23d333ab4b40504f2873fb07a5f8"
+  },
+  {
+    "name": "motion-control",
+    "origin": "ai-generated",
+    "license": "GPL-3.0-or-later"
   },
   {
     "name": "mouse-2",
@@ -300,14 +427,14 @@
     "sha256": "f812b6a05026dd0b242533272ff99f3e05eab6fc647063d8a322707c25558e6e"
   },
   {
-    "name": "usb",
-    "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/usb.svg",
-    "sha256": "bc9610619ac34435b2ab9fb52d9ec480c3b060e79520e82fd513fc3017bef2b9"
-  },
-  {
     "name": "volume",
     "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/volume.svg",
     "sha256": "1c2d4ffadf15616b7d27fcc66d28df9d5a43f34537ffc4da35c9d4c84c406450"
+  },
+  {
+    "name": "wand",
+    "url": "https://raw.githubusercontent.com/tabler/tabler-icons/6fb72a4b8e5a3d88b3451520459c97d5e1649379/icons/outline/wand.svg",
+    "sha256": "e03ed04a7160a1db83ba1007868be4a9124b9ae9a8e283d0281c7ce6fd1a0348"
   },
   {
     "name": "zero-config",

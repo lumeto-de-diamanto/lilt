@@ -38,25 +38,41 @@ def main():
     assert {item["file"] for item in asset_rows} == {p.name for p in assets.glob("*.svg")}
     assert {runtime_name(item["icon"]) for item in asset_rows} == set(glyphs)
     for item in asset_rows:
-        assert hashlib.sha256((assets / item["file"]).read_bytes()).hexdigest() == item["sha256"], item["file"]
+        path = assets / item["file"]
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == item["sha256"], item["file"]
+        ET.parse(path)
 
     sources = json.loads((assets / "upstream-sources.json").read_text())
     assert len(sources) == len({item["name"] for item in sources}), "Duplicate provenance"
     assert {item["name"] for item in sources if item["name"] != "LICENSE"} == {
-        item["icon"] for item in asset_rows if not item["icon"].startswith("input:")
+        item["icon"] for item in asset_rows
     }
+    sources_by_name = {item["name"]: item for item in sources}
+    assert sources_by_name["wand"]["sha256"] == (
+        "e03ed04a7160a1db83ba1007868be4a9124b9ae9a8e283d0281c7ce6fd1a0348"
+    )
+    ai_generated = {
+        "rumble", "console", "controller-port", "light-gun", "motion-control",
+        *[item["icon"] for item in asset_rows if item["icon"].startswith("input:")],
+    }
+    assert len(ai_generated) == 29
     for item in sources:
-        if "derived_from" in item:
-            assert item["name"] == "rumble"
-            assert [part["name"] for part in item["derived_from"]] == [
-                "device-mobile-vibration"
-            ]
-            for part in item["derived_from"]:
-                assert part["url"] == (
-                    "https://raw.githubusercontent.com/tabler/tabler-icons/"
-                    + manifest["tabler_commit"] + "/icons/outline/" + part["name"] + ".svg"
-                )
-                assert re.fullmatch(r"[0-9a-f]{64}", part["sha256"])
+        if item["name"] in ai_generated:
+            assert item["origin"] == "ai-generated"
+            assert item["license"] == "GPL-3.0-or-later"
+            assert "url" not in item and "upstream_match" not in item
+            if item["name"] == "rumble":
+                assert [part["name"] for part in item["derived_from"]] == [
+                    "device-mobile-vibration"
+                ]
+                for part in item["derived_from"]:
+                    assert part["url"] == (
+                        "https://raw.githubusercontent.com/tabler/tabler-icons/"
+                        + manifest["tabler_commit"] + "/icons/outline/" + part["name"] + ".svg"
+                    )
+                    assert re.fullmatch(r"[0-9a-f]{64}", part["sha256"])
+            else:
+                assert "derived_from" not in item
             continue
         suffix = "LICENSE" if item["name"] == "LICENSE" else "icons/outline/" + item["name"] + ".svg"
         assert item["url"] == (
@@ -98,17 +114,27 @@ def main():
         ("melondsds_libretro", "melonds_cursor_timeout"): "hand-click",
         ("melondsds_libretro", "melonds_battery_update_interval"): "battery-vertical",
         ("melondsds_libretro", "melonds_ds_battery_ok_threshold"): "battery-vertical",
-        ("mupen64plus_next_libretro", "mupen64plus-pak1"): "usb",
+        ("mupen64plus_next_libretro", "mupen64plus-pak1"): "controller-port",
+        ("melondsds_libretro", "melonds_slot2_device"): "controller-port",
+        ("stella2023_libretro", "stella_lightgun_crosshair"): "light-gun",
+        ("swanstation_libretro", "swanstation_Controller_ShowCrosshair"): "light-gun",
+        ("dolphin_libretro", "dolphin_ir_mode"): "motion-control",
+        ("dolphin_libretro", "dolphin_sensor_bar_position"): "motion-control",
+        ("dolphin_libretro", "dolphin_cheats_enabled"): "wand",
+        ("dolphin_libretro", "dolphin_cheats_import"): "wand",
+        ("pcsx2_libretro", "pcsx2_enable_cheats"): "wand",
         ("bsnes_hd_beta_libretro", "bsnes_mode7_supersample"): "brush",
         ("bsnes_hd_beta_libretro", "bsnes_mode7_scale"): "box-margin",
         ("bsnes_hd_beta_libretro", "bsnes_video_gamma"): "palette",
         ("swanstation_libretro", "swanstation_GPU_TrueColor"): "grain",
         ("swanstation_libretro", "swanstation_GPU_ChromaSmoothing24Bit"): "brush",
-        ("swanstation_libretro", "swanstation_GPU_PGXPColorCorrection"): "gizmo",
+        ("swanstation_libretro", "swanstation_GPU_PGXPColorCorrection"): "box",
         ("pcsx2_libretro", "pcsx2_ee_cycle_skip"): "cpu-2",
         ("pcsx2_libretro", "pcsx2_ee_cycle_rate"): "dashboard",
         ("pcsx2_libretro", "pcsx2_shared_memory_cards"): "device-floppy",
-        ("mgba_libretro", "mgba_gb_model"): "box",
+        ("pcsx2_libretro", "pcsx2_renderer"): "box",
+        ("melondsds_libretro", "melonds_boot_mode"): "console",
+        ("mgba_libretro", "mgba_gb_model"): "console",
         ("mgba_libretro", "mgba_skip_bios"): "binary",
         ("mgba_libretro", "mgba_color_correction"): "palette",
         ("mgba_libretro", "mgba_sgb_borders"): "device-tv",

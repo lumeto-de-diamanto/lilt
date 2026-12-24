@@ -35,10 +35,20 @@ int main() {
         check(menu_option_icon("np2kai_libretro.so", "np2kai_keyrepeat_delay") == "keyboard", "Key-repeat delay");
         check(menu_option_icon("np2kai_libretro.so", "np2kai_keyrepeat_interval") == "keyboard", "Key-repeat interval");
         check(menu_option_icon("mupen64plus_next_libretro.so", "mupen64plus-ForceDisableExtraMem") == "memory", "Added RAM");
-        check(menu_has_icon("battery-vertical") && !menu_has_icon("stopwatch"), "Current icon vocabulary");
+        check(menu_option_icon("mupen64plus_next_libretro.so", "mupen64plus-pak1") == "controller-port", "Controller port");
+        check(menu_option_icon("stella2023_libretro.so", "stella_lightgun_crosshair") == "light-gun", "Light-gun crosshair");
+        check(menu_option_icon("dolphin_libretro.so", "dolphin_ir_mode") == "motion-control", "Motion/IR control");
+        check(menu_option_icon("dolphin_libretro.so", "dolphin_cheats_enabled") == "wand", "Dolphin cheats");
+        check(menu_option_icon("dolphin_libretro.so", "dolphin_cheats_import") == "wand", "Dolphin cheat import");
+        check(menu_option_icon("pcsx2_libretro.so", "pcsx2_enable_cheats") == "wand", "PCSX2 cheats");
+        check(menu_option_icon("pcsx2_libretro.so", "pcsx2_renderer") == "box", "3D renderer");
+        check(menu_option_icon("melondsds_libretro.so", "melonds_boot_mode") == "console", "Console boot mode");
+        check(menu_has_icon("battery-vertical") && menu_has_icon("wand") && !menu_has_icon("stopwatch") &&
+              !menu_has_icon("box-margin-removed") && !menu_has_icon("gizmo") && !menu_has_icon("bow") &&
+              !menu_has_icon("usb") && !menu_has_icon("hand-move"), "Current icon vocabulary");
         check(menu_option_icon("pcsx2_libretro.so", "pcsx2_ee_cycle_skip") == "cpu-2", "Cycle stealing");
         check(menu_option_icon("pcsx2_libretro.so", "pcsx2_ee_cycle_rate") == "dashboard", "Cycle rate");
-        check(menu_category_icon("/cores/MGBA_LIBRETRO.SO", "system") == "box", "mGBA console model");
+        check(menu_category_icon("/cores/MGBA_LIBRETRO.SO", "system") == "console", "mGBA console model");
         check(menu_category_icon("mgba_libretro.so", "performance") == "cpu-2", "mGBA execution category");
         check(menu_option_icon("mgba_libretro.so", "mgba_use_bios") == "binary", "mGBA BIOS");
         check(menu_option_icon("mgba_libretro.so", "mgba_gb_colors_preset") == "palette", "mGBA palette presets");

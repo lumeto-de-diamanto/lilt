@@ -1937,11 +1937,11 @@ int main(int argc, char** argv) {
                   h.state()["ids"] == Json::array({"back", "input-mapping", "category:system",
                       "category:video", "category:audio", "category:input", "category:performance"}),
                   "mGBA categories inherited another console's controls or disc picker");
-            check(h.state()["icons"] == Json::array({"", "device-gamepad-2", "box", "device-tv",
+            check(h.state()["icons"] == Json::array({"", "device-gamepad-2", "console", "device-tv",
                                                     "volume", "device-gamepad-2", "cpu-2"}), "mGBA category artwork");
             h.breadcrumbs({"Main menu", system});
             h.choose("category:system");
-            check(h.state()["icons"] == Json::array({"", "box", "binary"}), "mGBA system-option artwork");
+            check(h.state()["icons"] == Json::array({"", "console", "binary"}), "mGBA system-option artwork");
             h.choose("mgba_gb_model"); h.dropdown_size();
             check(h.state()["dropdown"].size() == 6 && h.state()["dropdown"][0] == "Autodetect",
                   "mGBA global model choices/default");

@@ -4,12 +4,15 @@ Choose icons for what a menu row **means**, not for a word in its label, its
 implementation, or the physical controller currently driving it. Icons complement
 labels; they do not replace them.
 
-The icon names below are exact asset identifiers. General-purpose artwork is
-Tabler Outline; individual RetroPad inputs use Lilt's custom glyphs. Assets live
-in [`assets/menu-icons`](../assets/menu-icons/README.md). The
-[`manifest`](../assets/menu-icons/manifest.json) records exact frontend, core-option
-and category assignments; the
-[`embedded mappings`](../src/menu_icon_data.hpp) are used by the menu renderer.
+The icon names below are exact asset identifiers. Most general-purpose artwork
+is Tabler Outline. The 24 `input-*` icons, `console`, `controller-port`,
+`light-gun`, `motion-control` and `rumble` were AI-generated at the project
+owner's request and share the same provenance; `rumble` intentionally reuses
+the vibration-line motif from Tabler's `device-mobile-vibration`. Provenance is
+recorded beside the assets. Assets live in [`assets/menu-icons`](../assets/menu-icons/README.md).
+The [`manifest`](../assets/menu-icons/manifest.json) records exact frontend,
+core-option and category assignments; the [`embedded mappings`](../src/menu_icon_data.hpp)
+are used by the menu renderer.
 
 ## Choosing an icon
 
@@ -70,7 +73,8 @@ into multiple controller connections, including SNES, NES and PlayStation
 multitap controls.
 
 A controller itself uses `device-gamepad-2`; an individual port or expansion
-slot uses `usb`. Moving a controller between player slots is not a multitap.
+slot uses `controller-port`. Moving a controller between player slots is not a
+multitap.
 
 ### `aspect-ratio`
 
@@ -96,7 +100,7 @@ specifically modifying or bypassing BIOS behavior. Examples include Super Game
 Boy BIOS selection, GameCube BIOS skipping, and BIOS fast-boot patches.
 
 A broader console boot-mode choice, such as DS Direct versus Native boot, uses
-`box`. Ordinary game files use `file`; game saves use `device-floppy`.
+`console`. Ordinary game files use `file`; game saves use `device-floppy`.
 
 ### `bluetooth`
 
@@ -107,24 +111,17 @@ A controller does not use this icon merely because its connection is wireless:
 controller identity uses `device-gamepad-2`. Internet, IP addresses, DNS and
 servers use `network`.
 
-### `bow`
-
-Use for light guns and their emulated behavior: GunCon coordinate scaling,
-light-gun crosshairs and related targeting controls.
-
-Do not replace it with the generic controller icon. Touchscreen pointing uses
-`hand-click`; emulated mouse pointing uses `mouse-2`; motion-controlled remote
-pointing uses `hand-move`. Choose by emulated device, not by the physical input
-source or the presence of a cursor.
-
 ### `box`
 
-Use for the emulated console/system: console-settings entries, machine-model
-selection, DS/DSi mode, console lid-state display and general console boot modes.
+Use for 3D rendering: renderer/backend selection, shaders, geometry, lighting,
+depth, fog, texture filtering and 3D anti-aliasing/supersampling. PlayStation's
+renderer belongs here, as do 3D precision/HDR and vertex-color interpolation
+controls.
 
-Libretro cores use `cpu`; processor execution uses `cpu-2`; controllers use
-`device-gamepad-2`. BIOS-specific boot controls use `binary`. Batteries use
-`battery-vertical`.
+Mode 7, 2D, and non-specific rendering controls use `brush`. Dedicated
+resolution/downsampling controls use `box-margin`; worker threads and
+synchronization use `cpu-2`; texture/shader caches use `memory`. A 3D-rendering
+category does not override those more specific subjects.
 
 ### `box-margin`
 
@@ -133,7 +130,7 @@ direction: internal-resolution multipliers, below-native rendering, upscaling,
 downsampling and scaled image copies.
 
 The feature keeps this icon when its choices include Native or Off. Anti-aliasing
-and supersampling follow their rendering subject (`gizmo` for 3D, `brush` for
+and supersampling follow their rendering subject (`box` for 3D, `brush` for
 2D/Mode 7). Lilt's Smooth pixel scaling uses `resize`; image shape uses
 `aspect-ratio`; removing image edges uses `crop`.
 
@@ -146,7 +143,7 @@ compositing controls.
 
 Affine transformations, like the GBA's sprite scaling or the SNES's Mode 7,
 belong here even when they create a perspective effect. Explicitly 2D
-options can also use this icon inside a 3D-capable core. Use `gizmo` for 3D
+options can also use this icon inside a 3D-capable core. Use `box` for 3D
 rendering, `box-margin` for explicit resolution changes, `palette` for chosen
 colors or overall tone calibration, and `grain` for dithering.
 
@@ -175,12 +172,34 @@ Examples include an emulated system's initial clock and firmware alarm time.
 Dates use `calendar`. Processor clock speed is a frequency (`dashboard`),
 and frame pacing belongs to `keyframes`.
 
+### `console`
+
+Use for the emulated console/system: console-settings entries, machine-model
+selection, DS/DSi mode, console lid-state display and general console boot modes.
+
+Libretro cores use `cpu`; processor execution uses `cpu-2`; controllers use
+`device-gamepad-2`. BIOS-specific boot controls use `binary`. Batteries use
+`battery-vertical`.
+
+3D rendering controls use `box`; generic output/display behavior uses
+`device-tv`.
+
+### `controller-port`
+
+Use for emulated hardware ports, connectors, expansion slots and their attached
+accessories/configuration. Examples include controller/PlayStation ports, DS
+Slot-2, and N64 controller Paks.
+
+Specific add-ons should use their respective subjects: controllers use
+`device-gamepad-2`; multitap adapters use `arrows-split-2`, and added memory
+uses `memory`. Network port numbers use `network`.
+
 ### `cpu`
 
 Use for Libretro software emulation cores: core entries in a chooser and
 categories specifically about configuring the core as a software component.
 
-Do not use it for the emulated console (`box`) or processor execution
+Do not use it for the emulated console (`console`) or processor execution
 (`cpu-2`). A core's individual options still use their specific subject icons.
 
 ### `cpu-2`
@@ -227,7 +246,7 @@ Use for Lilt-side display/output settings and the Display page, including output
 monitor selection.
 
 Simulated CRT/LCD characteristics use `device-tv`; rendering algorithms use
-`brush` or `gizmo`. Prefer the explicit icons for Fullscreen (`maximize`),
+`brush` or `box`. Prefer the explicit icons for Fullscreen (`maximize`),
 Smooth pixel scaling (`resize`), aspect ratio (`aspect-ratio`) and cropping
 (`crop`) over this broader display symbol.
 
@@ -248,9 +267,9 @@ orientation and controller-disconnect policy. Wii remotes as controllers also
 use this icon.
 
 Individual RetroPad inputs use their custom `input-*` glyphs. Controller ports
-use `usb`; multitaps use `arrows-split-2`; remote motion/IR behavior uses
-`hand-move`. Console settings use `box`, not a controller icon. Controller
-batteries use `battery-vertical`; rumble uses `rumble`.
+use `controller-port`; multitaps use `arrows-split-2`; remote motion/IR behavior
+uses `motion-control`. Console settings use `console`, not a controller icon.
+Controller batteries use `battery-vertical`; rumble uses `rumble`.
 
 ### `device-tv`
 
@@ -259,7 +278,7 @@ scanlines, analog video filtering, progressive/interlaced output, deinterlacing
 and display-style blur/copy filters.
 
 This describes the simulated screen or video signal, not Lilt's output monitor
-(`device-desktop`) or the scene renderer (`brush`/`gizmo`). Literal color
+(`device-desktop`) or the scene renderer (`brush`/`box`). Literal color
 selection and global tone calibration use `palette`; dithering uses `grain`.
 
 ### `disc`
@@ -333,18 +352,6 @@ It describes filesystem ancestry, not returning to the previous menu page.
 Ordinary Back navigation uses the menu's navigation chevron; entering a child
 directory uses `folder`.
 
-### `gizmo`
-
-Use for 3D rendering: renderer/backend selection, shaders, geometry, lighting,
-depth, fog, texture filtering and 3D anti-aliasing/supersampling. PlayStation's
-renderer belongs here, as do 3D precision/HDR and vertex-color interpolation
-controls.
-
-Mode 7, 2D, and non-specific rendering controls use `brush`. Dedicated
-resolution/downsampling controls use `box-margin`; worker threads and
-synchronization use `cpu-2`; texture/shader caches use `memory`. A 3D-rendering
-category does not override those more specific subjects.
-
 ### `globe`
 
 Use for region and geographic-location settings, including console region
@@ -361,7 +368,7 @@ here, including the Dolphin and SwanStation controls.
 
 Choosing a palette or calibrating overall color uses `palette`. Other 2D/3D
 interpolation, smoothing and precision features use their rendering subject
-(`brush`/`gizmo`), not this icon merely because they affect image color.
+(`brush`/`box`), not this icon merely because they affect image color.
 
 ### `hand-click`
 
@@ -369,17 +376,8 @@ Use for emulated touch/stylus input and its cursor/coordinate controls. DS Touch
 Mode, touch-cursor visibility and pointer-coordinate display belong here even
 when a mouse or joystick supplies the input.
 
-An emulated mouse uses `mouse-2`; a light gun uses `bow`; remote motion/IR uses
-`hand-move`.
-
-### `hand-move`
-
-Use for motion/gesture controls and motion-remote pointing behavior, including
-Wii remote IR, swing, sensor-bar positioning and associated calibration.
-
-The remote as a controller, its device choice and its orientation use
-`device-gamepad-2`. Touch/stylus input uses `hand-click`; emulated mouse input
-uses `mouse-2`. DSU addresses and server configuration use `network`.
+An emulated mouse uses `mouse-2`; a light gun uses `light-gun`; remote motion/IR
+uses `motion-control`.
 
 ### `keyboard`
 
@@ -406,6 +404,16 @@ including firmware language and game-language unlocks.
 
 Geographic/console region uses `globe`. A language value is not a generic text
 or diagnostic setting (`file-text`).
+
+### `light-gun`
+
+Use for light guns and their emulated behavior: GunCon coordinate scaling,
+light-gun crosshairs and related targeting controls.
+
+Do not replace it with the generic controller icon. Touchscreen pointing uses
+`hand-click`; emulated mouse pointing uses `mouse-2`; motion-controlled remote
+pointing uses `motion-control`. Choose by emulated device, not by the physical
+input source or the presence of a cursor.
 
 ### `link`
 
@@ -443,6 +451,15 @@ General sound output, mixing and synthesis use `volume`. A microphone-related
 hotkey still identifies a microphone action, rather than generic controller
 configuration.
 
+### `motion-control`
+
+Use for motion/gesture controls and motion-remote pointing behavior, including
+Wii remote IR, swing, sensor-bar positioning and associated calibration.
+
+The remote as a controller, its device choice and its orientation use
+`device-gamepad-2`. Touch/stylus input uses `hand-click`; emulated mouse input
+uses `mouse-2`. DSU addresses and server configuration use `network`.
+
 ### `mouse-2`
 
 Use for emulated mouse input and cursor behavior, mouse emulation/mapping, and
@@ -450,16 +467,16 @@ mouse-driven paddle sensitivity. An emulated mouse driven by touch still uses
 this icon.
 
 DS touch/stylus controls use `hand-click`, even when driven by a physical mouse.
-Light guns use `bow`; motion/IR pointing uses `hand-move`.
+Light guns use `light-gun`; motion/IR pointing uses `motion-control`.
 
 ### `network`
 
 Use for networking, interfaces, MAC/IP configuration, DNS, server addresses and
 ports. Remote-controller transport configuration such as DSU belongs here.
 
-A network port number is not a hardware connector (`usb`). Region/location
-uses `globe`; Bluetooth-specific transport uses `bluetooth`; the motion input
-carried over a network uses `hand-move`.
+A network port number is not a hardware connector (`controller-port`).
+Region/location uses `globe`; Bluetooth-specific transport uses `bluetooth`; the
+motion input carried over a network uses `motion-control`.
 
 ### `palette`
 
@@ -470,7 +487,7 @@ and luminance, saturation and gamma calibration.
 An algorithm touching RGB values is not enough. Dithering and dither-removal
 controls use `grain`. Chroma/gradient smoothing and opacity-only compositing use
 `brush`; perspective-correct vertex-color interpolation, 3D precision formats
-and HDR output use `gizmo`. Emulated screen characteristics use `device-tv`.
+and HDR output use `box`. Emulated screen characteristics use `device-tv`.
 
 ### `player-play`
 
@@ -520,14 +537,14 @@ Use for controller vibration: the global Enable rumble switch, core rumble
 enablement, vibration strength and vibration bias.
 
 Ordinary controllers and disconnect behavior keep `device-gamepad-2`.
-Do not use it for motion sensors or pointing, which use `hand-move`.
+Do not use it for motion sensors or pointing, which use `motion-control`.
 
 ### `settings`
 
 Use for global/frontend settings navigation and general frontend configuration.
 It identifies configuration scope rather than a particular emulation device.
 
-Console-specific settings navigation uses `box`; per-game profile navigation
+Console-specific settings navigation uses `console`; per-game profile navigation
 uses `file-settings`; unknown individual settings use `adjustments`.
 Individual settings on the page retain their more specific subject icons.
 
@@ -538,7 +555,7 @@ whose scope spans multiple concrete subjects, such as assorted enhancements or
 enabling mods.
 
 Do not use it for every enhancement. Resolution enhancements use `box-margin`,
-3D-rendering features use `gizmo`, 2D features use `brush`, and caches use
+3D-rendering features use `box`, 2D features use `brush`, and caches use
 `memory`. General technical/manual-fix controls use `tool` instead.
 
 ### `tool`
@@ -548,19 +565,8 @@ master-manual-fix switches. Examples include  LRPS2's hardware-hacks master
 switch.
 
 A concrete technical option still uses its subject: processor behavior uses
-`cpu-2`, memory uses `memory`, and rendering uses `brush`/`gizmo`. General
+`cpu-2`, memory uses `memory`, and rendering uses `brush`/`box`. General
 enhancement scope uses `sparkles-2`; log output/verbosity uses `file-text`.
-
-### `usb`
-
-Use for emulated hardware ports, connectors, expansion slots and their attached
-accessories/configuration. Examples include controller/PlayStation ports, DS
-Slot-2, and N64 controller Paks.
-
-The symbol does not assert that the emulated connector physically uses USB.
-Specific add-ons should use their respective subjects: controllers use
-`device-gamepad-2`; multitap adapters use `arrows-split-2`, and added memory
-uses `memory`. Network port numbers use `network`.
 
 ### `volume`
 
@@ -570,6 +576,14 @@ subject is sound.
 
 Microphone input uses `microphone`. DSP execution engines, JIT/HLE and worker
 synchronization use `cpu-2`; a DSP memory/cache control uses `memory`.
+
+### `wand`
+
+Use for dedicated Cheats settings: enabling or disabling cheats, cheat-code
+entry, cheat import/export and cheat-system management.
+
+Generic game hacks, patches and advanced enhancement switches use `tool` or
+their concrete subject.
 
 ### `zero-config`
 
