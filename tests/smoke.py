@@ -138,6 +138,17 @@ def main():
                         "--ui-frames", "3", "--hidden", "--screenshot", str(menu)],
                        env=env, check=True, timeout=30)
         assert len(set(ppm_pixel(menu))) > 1, "menu did not render"
+        # Old saved percentages must survive a change to the offered presets.
+        old_speed = root / "old-sensitivity"
+        old_speed.mkdir()
+        old_config = old_speed / "settings.json"
+        old_config.write_text(json.dumps({"fullscreen": False,
+                                         "ds_gyro_sensitivity_x": 150, "ds_gyro_sensitivity_y": 125}))
+        subprocess.run([str(build / "lilt"), "--data-dir", str(old_speed),
+                        "--ui-frames", "2", "--hidden"], env=env, check=True, timeout=30)
+        saved = json.loads(old_config.read_text())
+        assert saved["ds_gyro_sensitivity_x"] == 150 and saved["ds_gyro_sensitivity_y"] == 125, \
+            "startup changed saved sensitivity"
         # A configured base folder wins over the last-browsed location on launch.
         games, menu_data = root / "video games", root / "menu"
         games.mkdir()

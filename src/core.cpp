@@ -226,6 +226,7 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
 }
 
 void Core::unload() {
+    input.set_motion_enabled(false);
     input.stop_rumble();
     input.binding_settings = nullptr; input.binding_core.clear();
     if (!handle) { settings.activate_game({}); return; }
@@ -275,6 +276,14 @@ void Core::reset() {
 void Core::run() {
     if (!loaded) return;
     if (controllers_dirty) configure_controllers();
+    if (input.ds_touch.enabled) {
+        input.ds_touch.configure(active_options);
+        for (unsigned axis = 0; axis < 2; ++axis)
+            input.motion_sensitivity[axis] = settings.value(ds_gyro_sensitivity_keys[axis]).get<int>() / 100.f;
+    }
+    input.set_motion_enabled(input.ds_touch.enabled && settings.value("ds_motion_pointer").get<bool>() &&
+        input.ds_touch.value("melonds_touch_mode", "auto") != "joystick" &&
+        (SDL_GetWindowFlags(video.window) & SDL_WINDOW_INPUT_FOCUS));
     input.snapshot();
     uint64_t start = SDL_GetTicksNS();
     if (frame_time.callback) {

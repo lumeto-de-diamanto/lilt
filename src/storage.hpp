@@ -3,6 +3,7 @@
 #include <array>
 #include <filesystem>
 #include <map>
+#include <ranges>
 #include <string>
 #include <vector>
 #include <nlohmann/json.hpp>
@@ -10,12 +11,21 @@
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
 
+inline constexpr int ds_gyro_preset_min = 25, ds_gyro_preset_max = 400, ds_gyro_preset_step = 5;
+inline constexpr auto ds_gyro_sensitivities =
+    std::views::iota(0, (ds_gyro_preset_max - ds_gyro_preset_min) / ds_gyro_preset_step + 1) |
+    std::views::transform([](int index) { return ds_gyro_preset_min + index * ds_gyro_preset_step; });
+inline constexpr std::array<const char*, 2> ds_gyro_sensitivity_keys{
+    "ds_gyro_sensitivity_x", "ds_gyro_sensitivity_y"};
+
 struct Settings {
     fs::path root, config, cores, system, saves, browse, game_directory, location_file, next_data;
     std::string display;
     bool fullscreen = true, fps = false, multitap = false, linear = false;
     bool pause_on_controller_disconnect = true;
     bool rumble = true;
+    bool ds_motion_pointer = false;
+    std::array<int, 2> ds_gyro_sensitivity{100, 100};
     std::string nes_multitap = "auto";
     std::array<bool, 2> ps1_analog{false, false};
     std::map<std::string, std::string> options;

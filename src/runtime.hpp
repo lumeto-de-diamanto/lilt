@@ -1,6 +1,7 @@
 #pragma once
 #include "storage.hpp"
 #include "pointer.hpp"
+#include "motion.hpp"
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
 #include <libretro.h>
@@ -57,6 +58,20 @@ struct Input {
     bool pointer_blocked = false;
     PointerState pointer;
     DsTouchLayout ds_touch;
+    bool motion_enabled = false, motion_active = false;
+    SDL_Gamepad* motion_pad = nullptr;
+    bool motion_accel_enabled = false;
+    PlayerSpaceMotion motion_space;
+    MotionPointer motion;
+    bool motion_touch = false, motion_touch_block = true;
+    bool motion_pending = false;
+    std::array<float, 3> motion_gyro{}; // SDL pitch, yaw, roll (radians/second).
+    std::array<float, 3> motion_accel{}; // SDL acceleration including gravity (m/s²).
+    std::array<float, 2> motion_rates{}; // Player-space turn, local pitch (radians/second).
+    std::array<float, 2> motion_sensitivity{1, 1}, motion_stick{};
+    double motion_seconds = 0;
+    uint64_t motion_time = 0;
+    unsigned motion_layout_revision = 0;
     const Settings* binding_settings = nullptr;
     std::string binding_core;
     static unsigned key_code(const std::string& key);
@@ -75,6 +90,9 @@ struct Input {
     void swap_players(unsigned a, unsigned b);
     void leds();
     void release_keys();
+    void set_motion_enabled(bool enabled);
+    void stop_motion();
+    void snapshot_motion();
     void pulse_key(unsigned key) { if (key < key_pulses.size()) key_pulses[key] = 3; }
 };
 

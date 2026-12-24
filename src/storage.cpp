@@ -12,6 +12,17 @@ static bool valid_nes_multitap(const std::string& value) {
     return value == "auto" || value == "off" || value == "four_score" || value == "famicom";
 }
 
+static bool valid_ds_gyro_sensitivity(const Json& value) {
+    // Presets are UI choices, not the persisted format. Preserve the original
+    // supported range when the list changes (e.g. an existing 125% setting).
+    return value.is_number_integer() && value >= 25 && value <= 400;
+}
+
+static int ds_gyro_axis(const std::string& key) {
+    auto it = std::find(ds_gyro_sensitivity_keys.begin(), ds_gyro_sensitivity_keys.end(), key);
+    return it == ds_gyro_sensitivity_keys.end() ? -1 : int(it - ds_gyro_sensitivity_keys.begin());
+}
+
 static int ps1_mode_port(const std::string& key) {
     if (key == "ps1_controller_0") return 0;
     if (key == "ps1_controller_1") return 1;
@@ -58,6 +69,15 @@ Settings::Settings(fs::path data) {
         fps = j.value("fps", false);
         pause_on_controller_disconnect = j.value("pause_on_controller_disconnect", true);
         rumble = j.value("rumble", true);
+        ds_motion_pointer = j.value("ds_motion_pointer", false);
+        for (unsigned axis = 0; axis < ds_gyro_sensitivity.size(); ++axis) {
+            // Preserve the earlier shared speed on both axes unless explicitly
+            // overridden by the new independent controls.
+            auto speed = j.value(ds_gyro_sensitivity_keys[axis], j.value("ds_gyro_sensitivity", Json(100)));
+            if (!valid_ds_gyro_sensitivity(speed))
+                throw std::runtime_error("Invalid DS gyro sensitivity.");
+            ds_gyro_sensitivity[axis] = speed.get<int>();
+        }
         multitap = j.value("multitap", false);
         nes_multitap = j.value("nes_multitap", "auto");
         if (!valid_nes_multitap(nes_multitap)) throw std::runtime_error("Invalid NES multiplayer adapter.");
@@ -68,6 +88,15 @@ Settings::Settings(fs::path data) {
         saves = j.value("saves", saves.string());
         profiles = j.value("profiles", Json::object());
         if (!profiles.is_object()) throw std::runtime_error("Invalid game profiles.");
+        for (auto& profile : profiles) {
+            if (!profile.is_object() || !profile.contains("frontend") || !profile["frontend"].is_object()) continue;
+            auto& frontend = profile["frontend"];
+            if (!frontend.contains("ds_gyro_sensitivity")) continue;
+            auto shared = frontend.at("ds_gyro_sensitivity");
+            for (const auto* key : ds_gyro_sensitivity_keys)
+                if (!frontend.contains(key)) frontend[key] = shared;
+            frontend.erase("ds_gyro_sensitivity");
+        }
         preferred_cores = j.value("preferred_cores", preferred_cores);
         keyboard_bindings = j.value("keyboard_bindings", Json::object());
         core_bindings = j.value("core_bindings", Json::object());
@@ -80,6 +109,9 @@ Settings::Settings(fs::path data) {
 void Settings::write() const {
     Json j{{"cores", cores.string()}, {"browse", browse.string()}, {"game_directory", game_directory.string()}, {"display", display},
             {"rumble", rumble},
+            {"ds_motion_pointer", ds_motion_pointer},
+            {"ds_gyro_sensitivity_x", ds_gyro_sensitivity[0]},
+            {"ds_gyro_sensitivity_y", ds_gyro_sensitivity[1]},
             {"pause_on_controller_disconnect", pause_on_controller_disconnect},
            {"fullscreen", fullscreen}, {"fps", fps}, {"multitap", multitap}, {"nes_multitap", nes_multitap},
             {"linear", linear}, {"ps1_analog", ps1_analog}, {"options", options},
@@ -138,6 +170,8 @@ Json Settings::general_value(const std::string& key) const {
     if (key == "fps") return fps;
     if (key == "pause_on_controller_disconnect") return pause_on_controller_disconnect;
     if (key == "rumble") return rumble;
+    if (key == "ds_motion_pointer") return ds_motion_pointer;
+    if (int axis = ds_gyro_axis(key); axis >= 0) return ds_gyro_sensitivity[axis];
     if (key == "linear") return linear;
     if (key == "multitap") return multitap;
     if (key == "nes_multitap") return nes_multitap;
@@ -161,13 +195,20 @@ Json Settings::value(const std::string& key) const {
     if (int port = ps1_mode_port(key); port >= 0)
         return !value("ps1_analog_" + std::to_string(port)).get<bool>() ? "digital" :
             option_value(ps1_force_key(port)) == "true" ? "forced_analog" : "dualshock";
-    if (overridden(key)) return profiles.at(active_game).at("frontend").at(key);
+    if (overridden(key)) {
+        const auto& result = profiles.at(active_game).at("frontend").at(key);
+        if (ds_gyro_axis(key) >= 0 && !valid_ds_gyro_sensitivity(result))
+            throw std::runtime_error("Invalid DS gyro sensitivity.");
+        return result;
+    }
     return general_value(key);
 }
 
 void Settings::set_value(const std::string& key, const Json& new_value, bool per_game) {
     auto original = general_value(key);
-    if (original.type() != new_value.type()) throw std::runtime_error("Invalid setting type.");
+    if (ds_gyro_axis(key) >= 0) {
+        if (!valid_ds_gyro_sensitivity(new_value)) throw std::runtime_error("Invalid DS gyro sensitivity.");
+    } else if (original.type() != new_value.type()) throw std::runtime_error("Invalid setting type.");
     if (key == "rumble" && per_game) throw std::runtime_error("Rumble can only be configured globally.");
     if (int port = ps1_mode_port(key); port >= 0) {
         auto mode = new_value.get<std::string>();
@@ -189,6 +230,8 @@ void Settings::set_value(const std::string& key, const Json& new_value, bool per
     else if (key == "fps") fps = new_value.get<bool>();
     else if (key == "pause_on_controller_disconnect") pause_on_controller_disconnect = new_value.get<bool>();
     else if (key == "rumble") rumble = new_value.get<bool>();
+    else if (key == "ds_motion_pointer") ds_motion_pointer = new_value.get<bool>();
+    else if (int axis = ds_gyro_axis(key); axis >= 0) ds_gyro_sensitivity[axis] = new_value.get<int>();
     else if (key == "linear") linear = new_value.get<bool>();
     else if (key == "multitap") multitap = new_value.get<bool>();
     else if (key == "nes_multitap") nes_multitap = new_value.get<std::string>();

@@ -105,6 +105,7 @@ Input::Input() {
 }
 
 Input::~Input() {
+    stop_motion();
     stop_rumble();
     for (auto pad : pads) if (pad) SDL_CloseGamepad(pad);
 }
@@ -133,6 +134,7 @@ void Input::added(SDL_JoystickID id) {
 void Input::removed(SDL_JoystickID id) {
     for (size_t i = 0; i < pads.size(); ++i) {
         if (pads[i] && SDL_GetGamepadID(pads[i]) == id) {
+            if (pads[i] == motion_pad) stop_motion();
             if (rumble_strength[i][0] || rumble_strength[i][1]) SDL_RumbleGamepad(pads[i], 0, 0, 0);
             rumble_strength[i] = {};
             SDL_CloseGamepad(pads[i]); pads[i] = nullptr; buttons[i] = 0; axes[i] = {}; button_strengths[i] = {};
@@ -176,6 +178,7 @@ void Input::leds() {
 
 void Input::swap_players(unsigned a, unsigned b) {
     if (a >= pads.size() || b >= pads.size() || a == b) return;
+    if (a == 0 || b == 0) stop_motion();
     std::swap(pads[a], pads[b]); std::swap(identities[a], identities[b]);
     std::swap(rumble_strength[a], rumble_strength[b]); leds();
 }
@@ -211,6 +214,66 @@ void Input::snapshot() {
         for (auto& pad_axes : axes) pad_axes.fill(0);
     }
     apply_bindings();
+    snapshot_motion();
+}
+
+void Input::set_motion_enabled(bool enabled) {
+    motion_enabled = enabled;
+    if (!enabled) stop_motion();
+}
+
+void Input::stop_motion() {
+    if (motion_pad) {
+        if (motion_accel_enabled) SDL_SetGamepadSensorEnabled(motion_pad, SDL_SENSOR_ACCEL, false);
+        SDL_SetGamepadSensorEnabled(motion_pad, SDL_SENSOR_GYRO, false);
+    }
+    motion_pad = nullptr;
+    motion_accel_enabled = false;
+    motion_space.reset();
+    if (motion_active) pointer = {};
+    motion_active = motion_touch = motion_pending = false;
+    motion_touch_block = true;
+    motion = {};
+    motion_gyro = {};
+    motion_accel = {};
+    motion_rates = {};
+    motion_stick = {};
+    motion_time = 0;
+}
+
+void Input::snapshot_motion() {
+    auto* wanted = motion_enabled && ds_touch.enabled && !pointer_blocked ? pads[0] : nullptr;
+    if (motion_pad && motion_pad != wanted) stop_motion();
+    if (!wanted || !SDL_GamepadHasSensor(wanted, SDL_SENSOR_GYRO)) return;
+    if (!motion_pad) {
+        if (!SDL_SetGamepadSensorEnabled(wanted, SDL_SENSOR_GYRO, true)) return;
+        motion_pad = wanted;
+        motion_accel_enabled = SDL_GamepadHasSensor(wanted, SDL_SENSOR_ACCEL) &&
+            SDL_SetGamepadSensorEnabled(wanted, SDL_SENSOR_ACCEL, true);
+    }
+    // melonDS DS's existing Touch Joystick action, after keyboard/core remapping.
+    // Route it through POINTER once; forwarding it as well would let Auto mode
+    // touch the core's separate joystick cursor outside our safe touch regions.
+    bool touch = buttons[0] & (1u << RETRO_DEVICE_ID_JOYPAD_R3);
+    if (!touch) motion_touch_block = false;
+    motion_touch = touch && !motion_touch_block;
+    buttons[0] &= ~(1u << RETRO_DEVICE_ID_JOYPAD_R3);
+    button_strengths[0][RETRO_DEVICE_ID_JOYPAD_R3] = 0;
+    // Touch Joystick Horizontal/Vertical are mapped right-stick destinations,
+    // not necessarily the physical R-stick. Keep Auto mode on a single cursor.
+    motion_stick = {axes[0][2] / 32767.f, axes[0][3] / 32767.f};
+    axes[0][2] = axes[0][3] = 0;
+    if (!SDL_GetGamepadSensorData(wanted, SDL_SENSOR_GYRO, motion_gyro.data(), 3)) motion_gyro = {};
+    if (!motion_accel_enabled || !SDL_GetGamepadSensorData(wanted, SDL_SENSOR_ACCEL, motion_accel.data(), 3))
+        motion_accel = {};
+    uint64_t now = SDL_GetTicksNS();
+    motion_seconds = motion_time ? double(now - motion_time) / 1e9 : 0;
+    motion_time = now;
+    // SDL retains old readings while sensors are disabled. Give the event pump
+    // a frame to refresh them before seeding gravity after activation.
+    motion_rates = motion_seconds > 0 ? motion_space.process(motion_gyro, motion_accel, motion_seconds) :
+                                      std::array<float, 2>{};
+    motion_pending = true;
 }
 
 void Input::apply_bindings() {
@@ -281,17 +344,46 @@ void Input::update_pointer(SDL_Window* window, const retro_game_geometry& geomet
     if (!window || pointer_blocked) return;
     // Mouse input belongs only to the focused game window.
     bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
-    if (!focused || SDL_GetMouseFocus() != window) return;
+    if (!focused) { stop_motion(); return; }
     int w = 0, h = 0, pw = 0, ph = 0;
     SDL_GetWindowSize(window, &w, &h); SDL_GetWindowSizeInPixels(window, &pw, &ph);
     if (w <= 0 || h <= 0) return;
     auto view = fit_video(float(pw), float(ph), geometry.aspect_ratio, geometry.base_width, geometry.base_height,
                           geometry.base_width, geometry.base_height, rotation, aspect_already_rotated);
-    pointer = pointer_in_view(absolute_x * pw / w, absolute_y * ph / h, view, mouse_buttons & SDL_BUTTON_LMASK);
+    if (SDL_GetMouseFocus() == window)
+        pointer = pointer_in_view(absolute_x * pw / w, absolute_y * ph / h, view, mouse_buttons & SDL_BUTTON_LMASK);
+    if (motion_pad && ds_touch.region_count) {
+        if (!motion.initialized || motion_layout_revision != ds_touch.revision) {
+            if (motion.initialized && motion_layout_revision != ds_touch.revision) {
+                motion_touch_block |= motion_touch; motion_touch = false;
+            }
+            const auto& region = ds_touch.regions[0];
+            auto [x, y] = ds_touch.to_display(region.x + region.width / 2, region.y + region.height / 2);
+            motion.center(x, y);
+            motion_layout_revision = ds_touch.revision;
+        }
+        if (motion_pending) {
+            bool moved = motion.advance(motion_rates, motion_seconds, motion_sensitivity, motion_stick);
+            // A mouse click owns the entire drag. A held motion touch similarly
+            // ignores incidental mouse movement; a click blocks it until release.
+            if (mouse_buttons & SDL_BUTTON_LMASK) {
+                motion_active = false;
+                motion_touch_block = true; motion_touch = false;
+            } else if (!motion_touch && (mouse_x != 0 || mouse_y != 0)) motion_active = false;
+            else if (moved || motion_touch) motion_active = true;
+            motion_pending = false;
+        }
+        if (motion_active) pointer = motion.state(motion_touch);
+    } else if (motion_pad) {
+        motion_active = false;
+        motion_touch_block = true;
+        motion.initialized = false;
+    }
     if (ds_touch.enabled && !ds_touch.accepts(pointer)) pointer.pressed = false;
 }
 
 void Input::release_keys() {
+    stop_motion();
     if (keyboard.callback)
         for (unsigned k = 0; k < previous_keys.size(); ++k)
             if (previous_keys[k]) keyboard.callback(false, k, 0, 0);

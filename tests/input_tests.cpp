@@ -8,7 +8,15 @@ struct LightRecord {
     int player = -1, calls = 0;
     Uint16 low = 0, high = 0;
     int rumble_calls = 0;
+    bool sensors = false;
+    int sensor_calls = 0;
 };
+
+static bool record_sensors(void* data, bool enabled) {
+    auto& record = *static_cast<LightRecord*>(data);
+    record.sensors = enabled; ++record.sensor_calls;
+    return true;
+}
 
 static bool record_rumble(void* data, Uint16 low, Uint16 high) {
     auto& record = *static_cast<LightRecord*>(data);
@@ -244,6 +252,108 @@ int main() {
             check(lights[0].low == 0 && lights[0].high == 0, "disconnect left a motor active");
             SDL_DetachVirtualJoystick(id);
             input.removed(second_id); SDL_DetachVirtualJoystick(second_id);
+        }
+        {
+            Input input;
+            LightRecord record;
+            std::array<SDL_VirtualJoystickSensorDesc, 2> sensors{{
+                {SDL_SENSOR_GYRO, 100}, {SDL_SENSOR_ACCEL, 100}}};
+            SDL_VirtualJoystickDesc desc{}; SDL_INIT_INTERFACE(&desc);
+            desc.type = SDL_JOYSTICK_TYPE_GAMEPAD; desc.name = "Lilt gyro test";
+            desc.naxes = SDL_GAMEPAD_AXIS_COUNT; desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
+            desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT; desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+            desc.nsensors = 2; desc.sensors = sensors.data();
+            desc.userdata = &record; desc.SetSensorsEnabled = record_sensors;
+            auto id = SDL_AttachVirtualJoystick(&desc); check(id, "attach gyro");
+            SDL_UpdateGamepads(); input.added(id);
+            unsigned slot = 0;
+            while (slot < input.pads.size() && (!input.pads[slot] || SDL_GetGamepadID(input.pads[slot]) != id)) ++slot;
+            check(slot < input.pads.size(), "find gyro");
+            input.swap_players(slot, 0);
+            auto* pad = input.pads[0];
+            auto* joystick = SDL_GetGamepadJoystick(pad);
+            input.ds_touch.enabled = true;
+            input.snapshot();
+            check(!record.sensors && !record.sensor_calls, "motion Off enabled sensors");
+            input.ds_touch.enabled = false;
+            input.set_motion_enabled(true); input.snapshot();
+            check(!record.sensors, "non-DS enabled gyro");
+            input.ds_touch.enabled = true;
+            input.snapshot();
+            check(record.sensors && SDL_GamepadSensorEnabled(pad, SDL_SENSOR_GYRO) &&
+                  SDL_GamepadSensorEnabled(pad, SDL_SENSOR_ACCEL), "gyro/accelerometer enable");
+            check(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX, 24000) &&
+                  SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY, -18000) &&
+                  SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX, 10000), "pointer joystick input");
+            SDL_UpdateGamepads(); input.snapshot();
+            check(input.motion_stick == std::array<float, 2>{24000 / 32767.f, -18000 / 32767.f} &&
+                  input.axes[0][2] == 0 && input.axes[0][3] == 0 && input.axes[0][0] == 10000,
+                  "pointer joystick was not routed once or consumed unrelated input");
+            check(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX, 0) &&
+                  SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTY, 0) &&
+                  SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_LEFTX, 0), "neutral pointer joystick");
+            SDL_UpdateGamepads(); input.snapshot();
+            float acceleration[]{0, SDL_STANDARD_GRAVITY, 0};
+            check(SDL_SendJoystickVirtualSensorData(joystick, SDL_SENSOR_ACCEL, 1, acceleration, 3), "inject acceleration");
+            SDL_UpdateGamepads();
+            float data[]{1, 7, -1}; // SDL pitch, yaw, roll.
+            check(SDL_SendJoystickVirtualSensorData(joystick, SDL_SENSOR_GYRO, 1, data, 3), "inject gyro");
+            SDL_UpdateGamepads(); input.snapshot();
+            check(input.motion_gyro == std::array<float, 3>{1, 7, -1}, "read all gyro axes");
+            check(input.motion_accel[1] == SDL_STANDARD_GRAVITY && input.motion_space.ready(),
+                  "accelerometer did not initialize player space");
+            check(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_RIGHT_STICK, true), "motion touch");
+            SDL_UpdateGamepads(); input.snapshot();
+            check(input.motion_touch && !(input.buttons[0] & (1u << RETRO_DEVICE_ID_JOYPAD_R3)),
+                  "mapped touch duplicated the core's joystick touch");
+            check(input.button_strengths[0][RETRO_DEVICE_ID_JOYPAD_R3] == 0, "mapped analog-button touch duplicated");
+            check(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_LEFT_STICK, true), "close lid input");
+            SDL_UpdateGamepads(); input.snapshot();
+            check(input.buttons[0] & (1u << RETRO_DEVICE_ID_JOYPAD_L3), "gyro consumed the close-lid action");
+            check(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_LEFT_STICK, false), "release lid input");
+            SDL_UpdateGamepads();
+            input.release_keys();
+            check(!record.sensors && !input.motion_active && !input.pointer.pressed &&
+                  !input.motion_space.ready() && !SDL_GamepadSensorEnabled(pad, SDL_SENSOR_ACCEL), "pause motion release");
+            input.resume_block = true; input.snapshot();
+            check(input.resume_block && !record.sensors && !input.motion_touch, "held R3 bypassed resume");
+            check(SDL_SetJoystickVirtualButton(joystick, SDL_GAMEPAD_BUTTON_RIGHT_STICK, false), "release motion touch");
+            SDL_UpdateGamepads(); input.snapshot();
+            check(!input.resume_block && !record.sensors, "motion neutral resume");
+            input.snapshot();
+            check(record.sensors && !input.motion_touch, "gyro did not restart after neutral");
+            input.swap_players(0, 1);
+            check(!record.sensors && !input.motion_pad && !input.motion_active, "P1 swap did not stop gyro");
+            input.snapshot();
+            check(!record.sensors, "P2 gyro enabled");
+            input.swap_players(0, 1); input.snapshot();
+            check(record.sensors, "gyro did not follow P1 assignment");
+            input.set_motion_enabled(false);
+            check(!record.sensors && !input.motion_pad, "motion Off did not disable sensor immediately");
+            check(SDL_SetJoystickVirtualAxis(joystick, SDL_GAMEPAD_AXIS_RIGHTX, 24000), "stock right joystick");
+            SDL_UpdateGamepads(); input.snapshot();
+            check(input.axes[0][2] == 24000, "motion Off consumed the stock pointer joystick");
+            input.set_motion_enabled(true); input.snapshot();
+            check(record.sensors, "motion reenable");
+            input.removed(id);
+            check(!record.sensors && !input.motion_pad && !input.motion_active, "unplug did not stop gyro");
+            SDL_DetachVirtualJoystick(id);
+            desc.nsensors = 0; desc.sensors = nullptr;
+            id = SDL_AttachVirtualJoystick(&desc); check(id, "attach no gyro");
+            SDL_UpdateGamepads(); input.added(id); input.snapshot();
+            check(!input.motion_pad && !input.motion_touch, "missing gyro activated motion");
+            input.removed(id); SDL_DetachVirtualJoystick(id);
+            desc.nsensors = 1; desc.sensors = sensors.data(); // Gyro only, no accelerometer.
+            id = SDL_AttachVirtualJoystick(&desc); check(id, "attach gyro-only controller");
+            SDL_UpdateGamepads(); input.added(id); input.snapshot();
+            check(input.motion_pad && !input.motion_accel_enabled, "gyro-only controller did not use local fallback");
+            joystick = SDL_GetGamepadJoystick(input.motion_pad);
+            float local[]{0, 1, 1};
+            check(SDL_SendJoystickVirtualSensorData(joystick, SDL_SENSOR_GYRO, 2, local, 3), "inject fallback gyro");
+            SDL_UpdateGamepads(); input.snapshot();
+            check(!input.motion_space.ready() && input.motion_rates == std::array<float, 2>{1, 0},
+                  "gyro-only fallback pretended to have player-space gravity");
+            input.removed(id); SDL_DetachVirtualJoystick(id);
         }
         SDL_Quit();
         std::cout << "All virtual-controller tests passed.\n";

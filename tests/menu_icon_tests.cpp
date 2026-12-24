@@ -20,6 +20,9 @@ int main() {
         check(menu_frontend_icon("quit") == "power", "Quit");
         check(menu_frontend_icon("controller-settings") == "device-gamepad-2", "Controller settings category");
         check(menu_frontend_icon("rumble") == "rumble", "Global rumble");
+        check(menu_frontend_icon("ds_motion_pointer") == "motion-control", "DS motion adapter");
+        for (auto key : {"ds_gyro_sensitivity_x", "ds_gyro_sensitivity_y"})
+            check(menu_frontend_icon(key) == "motion-control", "DS gyro axis sensitivity");
         check(menu_option_icon("mgba_libretro.so", "mgba_force_gbp") == "rumble", "Core rumble");
         check(menu_frontend_icon("unknown").empty(), "Unknown frontend action");
         check(menu_category_icon("/cores/DOLPHIN_LIBRETRO.SO", "interface") == "file-text", "Dolphin interface");

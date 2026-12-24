@@ -149,6 +149,9 @@ def main():
     for key, icon in cases.items():
         assert mappings[key] == icon, key
     assert manifest["frontend"]["rumble"] == "rumble"
+    assert manifest["frontend"]["ds_motion_pointer"] == "motion-control"
+    for key in ("ds_gyro_sensitivity_x", "ds_gyro_sensitivity_y"):
+        assert manifest["frontend"][key] == "motion-control"
     for (core, key), icon in mappings.items():
         if "rumble" in key.lower() or "vibrationbias" in key.lower():
             assert icon == "rumble", (core, key)

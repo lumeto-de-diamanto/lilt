@@ -24,6 +24,45 @@ inline PointerState pointer_in_view(float x, float y, const VideoLayout& view, b
             pressed && !outside, outside};
 }
 
+// Processed gyro rates are player-space turn and local pitch (radians/second).
+// Positive turn points left; positive pitch points up. Integrate in displayed
+// space, independent of resolution/core FPS. Deadzones apply after projection.
+struct MotionPointer {
+    float x = .5f, y = .5f;
+    bool initialized = false;
+
+    void center(float px, float py) { x = px; y = py; initialized = true; }
+    bool advance(const std::array<float, 2>& gyro, double seconds, std::array<float, 2> sensitivity = {1, 1},
+                 std::array<float, 2> stick = {}) {
+        if (!std::isfinite(seconds) || seconds <= 0 || seconds > .25) return false;
+        for (float sample : gyro) if (!std::isfinite(sample)) return false;
+        for (unsigned axis = 0; axis < 2; ++axis)
+            if (!std::isfinite(sensitivity[axis]) || sensitivity[axis] <= 0 || !std::isfinite(stick[axis])) return false;
+        auto rate = [](float value) {
+            constexpr float deadzone = .02f;
+            return std::copysign(std::max(0.f, std::abs(value) - deadzone), value);
+        };
+        // The core's mapped pointer joystick nudges this same displayed-space
+        // cursor. Neutral holds its position; stick speed is independent of gyro
+        // sensitivity, and a deadzone prevents idle analog drift.
+        auto joystick = [](float value) {
+            constexpr float deadzone = .15f;
+            return std::copysign(std::max(0.f, std::min(1.f, std::abs(value)) - deadzone) / (1 - deadzone), value);
+        };
+        float dx = -rate(gyro[0]) * .8f * sensitivity[0] + joystick(stick[0]);
+        float dy = -rate(gyro[1]) * .8f * sensitivity[1] + joystick(stick[1]);
+        float distance = float(std::min(seconds, .05));
+        // Keep quantized coordinates inside the half-open display rectangle.
+        constexpr float edge = 65533.f / 65534;
+        x = std::clamp(x + dx * distance, 0.f, edge);
+        y = std::clamp(y + dy * distance, 0.f, edge);
+        return dx != 0 || dy != 0;
+    }
+    PointerState state(bool pressed) const {
+        return {pointer_axis(x), pointer_axis(y), pressed, false};
+    }
+};
+
 struct TouchRect {
     float x = 0, y = 0, width = 0, height = 0;
     bool contains(float px, float py) const {
@@ -38,6 +77,7 @@ struct TouchRect {
 struct DsTouchLayout {
     bool enabled = false, next_held = false;
     unsigned index = 0, count = 1, rotation = 0, region_count = 0;
+    unsigned revision = 0;
     std::string name;
     std::array<TouchRect, 2> regions{};
     float image_width = 256, image_height = 384;
@@ -66,6 +106,7 @@ struct DsTouchLayout {
         next_held = next;
     }
     void rebuild() {
+        ++revision;
         static constexpr const char* defaults[]{"top-bottom", "left-right", "bottom", "top",
             "hybrid-top", "hybrid-bottom", "bottom-top", "right-left"};
         name = value("melonds_screen_layout" + std::to_string(index + 1), defaults[index]);

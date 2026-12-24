@@ -59,7 +59,12 @@ FetchContent_Declare(libretro
 FetchContent_Declare(json
   URL https://github.com/nlohmann/json/releases/download/v3.12.0/json.tar.xz
   DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-FetchContent_MakeAvailable(SDL3 imgui libretro json)
+FetchContent_Declare(gamepad_motion
+  URL https://codeload.github.com/JibbSmart/GamepadMotionHelpers/tar.gz/f1a76007ec058122a4bb6f19c816c6c0c7b7f12a
+  URL_HASH SHA256=840b2e910b420a97e0394b9f3a3ff7395363bb366e3b1f298dc141279354e34b
+  DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+FetchContent_MakeAvailable(SDL3 imgui libretro json gamepad_motion)
+set_property(TARGET GamepadMotionHelpers PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${gamepad_motion_SOURCE_DIR}")
 target_include_directories(SDL3-static SYSTEM PRIVATE "${LILT_UDEV_INCLUDE_DIR}")
 get_directory_property(lilt_sdl_udev DIRECTORY "${sdl3_SOURCE_DIR}" DEFINITION HAVE_LIBUDEV_H)
 get_directory_property(lilt_sdl_hidapi DIRECTORY "${sdl3_SOURCE_DIR}" DEFINITION SDL_JOYSTICK_HIDAPI)
@@ -88,7 +93,7 @@ add_library(lilt_ui STATIC
   ${imgui_SOURCE_DIR}/backends/imgui_impl_opengl3.cpp)
 target_include_directories(lilt_ui PUBLIC ${imgui_SOURCE_DIR} ${imgui_SOURCE_DIR}/backends)
 target_include_directories(lilt_ui PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-target_link_libraries(lilt_ui PUBLIC SDL3::SDL3 OpenGL::GL)
+target_link_libraries(lilt_ui PUBLIC SDL3::SDL3 OpenGL::GL GamepadMotionHelpers::GamepadMotionHelpers)
 add_executable(lilt src/main.cpp src/menu.cpp src/core.cpp src/video.cpp src/input.cpp src/storage.cpp)
 target_include_directories(lilt PRIVATE src ${libretro_SOURCE_DIR}/include)
 target_compile_definitions(lilt PRIVATE GL_GLEXT_PROTOTYPES)
@@ -99,6 +104,8 @@ include(GNUInstallDirs)
 install(FILES assets/fonts/LICENSE-Lato.txt
   assets/menu-icons/LICENSE-Tabler.txt
   DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/lilt")
+install(FILES "${gamepad_motion_SOURCE_DIR}/LICENSE"
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/lilt" RENAME LICENSE-GamepadMotionHelpers.txt)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -130,6 +137,11 @@ if(BUILD_TESTING)
   target_include_directories(pointer_tests PRIVATE src)
   target_compile_options(pointer_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME pointer COMMAND pointer_tests)
+  add_executable(motion_tests tests/motion_tests.cpp)
+  target_include_directories(motion_tests PRIVATE src)
+  target_link_libraries(motion_tests PRIVATE GamepadMotionHelpers::GamepadMotionHelpers)
+  target_compile_options(motion_tests PRIVATE -Wall -Wextra -Wpedantic)
+  add_test(NAME motion COMMAND motion_tests)
   add_executable(geometry_tests tests/geometry_tests.cpp)
   target_include_directories(geometry_tests PRIVATE src)
   target_compile_options(geometry_tests PRIVATE -Wall -Wextra -Wpedantic)
@@ -154,12 +166,12 @@ if(BUILD_TESTING)
   add_test(NAME storage COMMAND storage_tests)
   add_executable(input_tests tests/input_tests.cpp src/input.cpp src/storage.cpp)
   target_include_directories(input_tests PRIVATE src ${libretro_SOURCE_DIR}/include)
-  target_link_libraries(input_tests PRIVATE SDL3::SDL3 nlohmann_json::nlohmann_json)
+  target_link_libraries(input_tests PRIVATE SDL3::SDL3 nlohmann_json::nlohmann_json GamepadMotionHelpers::GamepadMotionHelpers)
   add_test(NAME input COMMAND input_tests)
   set_tests_properties(input PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
   add_executable(binding_tests tests/binding_tests.cpp src/input.cpp src/storage.cpp)
   target_include_directories(binding_tests PRIVATE src ${libretro_SOURCE_DIR}/include)
-  target_link_libraries(binding_tests PRIVATE SDL3::SDL3 nlohmann_json::nlohmann_json)
+  target_link_libraries(binding_tests PRIVATE SDL3::SDL3 nlohmann_json::nlohmann_json GamepadMotionHelpers::GamepadMotionHelpers)
   target_compile_options(binding_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME bindings COMMAND binding_tests)
   set_tests_properties(bindings PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")

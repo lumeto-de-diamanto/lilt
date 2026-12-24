@@ -455,6 +455,9 @@ configuration.
 
 Use for motion/gesture controls and motion-remote pointing behavior, including
 Wii remote IR, swing, sensor-bar positioning and associated calibration.
+Lilt's DS Motion-control pointing switch and per-axis Gyro sensitivity use this
+icon: they configure the motion-to-pointer adapter, not the core's emulated
+touch/stylus device.
 
 The remote as a controller, its device choice and its orientation use
 `device-gamepad-2`. Touch/stylus input uses `hand-click`; emulated mouse input

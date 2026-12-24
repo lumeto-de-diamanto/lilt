@@ -26,6 +26,7 @@ std::string display_label(const std::string& value) {
     return value.empty() ? "Primary display (SDL / compositor)" : value;
 }
 std::string frontend_label(const Json& value) {
+    if (value.is_number()) return value.dump();
     return value.is_boolean() ? bool_label(value.get<bool>()) : display_label(value.get<std::string>());
 }
 std::string single_line(const std::string& value) {
@@ -116,6 +117,7 @@ void Menu::apply_settings(bool controllers) {
         applied_fullscreen = fullscreen;
     }
     input.set_rumble_enabled(settings.rumble);
+    if (!settings.value("ds_motion_pointer").get<bool>()) input.set_motion_enabled(false);
     if (core.loaded) {
         core.refresh_options();
         if (controllers) core.configure_controllers();
@@ -309,6 +311,30 @@ void Menu::add_system_options(bool per_game) {
                        {"Four Score (four players)", "four_score"}, {"Famicom 4-player adapter", "famicom"}});
     else if (system == "Super Nintendo")
         add_frontend("multitap", "Multitap on port 2", "Enable players 2–5 through an SNES multitap.", per_game);
+    else if (system == "Nintendo DS") {
+        add_frontend("ds_motion_pointer", "Motion-control pointing",
+            "Aim with P1's player-space gyro using its accelerometer. Gyro-only controllers use local yaw/pitch. "
+            "The mapped pointer joystick can reposition the same cursor. "
+            "Use the core's mapped Touch Joystick action to touch/drag. "
+            "Requires a gyro-capable controller and the core's Touch Mode set to Pointer or Auto. ", per_game);
+        std::vector<Choice> sensitivities;
+        for (int percent : ds_gyro_sensitivities)
+            sensitivities.push_back({std::to_string(percent) + "%", percent});
+        for (unsigned axis = 0; axis < 2; ++axis) {
+            auto choices = sensitivities;
+            auto preserve_saved = [&](const Json& value) {
+                if (std::none_of(choices.begin(), choices.end(), [&](const auto& choice) { return choice.value == value; }))
+                    choices.push_back({std::to_string(value.get<int>()) + "%", value});
+            };
+            auto key = ds_gyro_sensitivity_keys[axis];
+            preserve_saved(settings.general_value(key));
+            if (per_game) preserve_saved(settings.value(key));
+            add_frontend(ds_gyro_sensitivity_keys[axis], axis == 0 ? "Gyro sensitivity — X-axis" : "Gyro sensitivity — Y-axis",
+                axis == 0 ? "Set horizontal gyro-pointer speed. 100% is the default. Does not change joystick speed." :
+                            "Set vertical gyro-pointer speed. 100% is the default. Does not change joystick speed.",
+                per_game, choices);
+        }
+    }
 }
 
 void Menu::add_binding(unsigned source, bool keyboard, bool per_game) {

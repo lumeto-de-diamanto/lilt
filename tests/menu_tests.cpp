@@ -1979,6 +1979,93 @@ int main(int argc, char** argv) {
             check(rumble_output == std::array<Uint16, 2>{} &&
                   input.rumble_strength[0] == std::array<uint16_t, 2>{}, "core unload retained vibration");
         }
+        {
+            auto ds = root / "cores/melondsds_libretro.so";
+            fs::create_symlink(fs::absolute(argv[1]), ds);
+            core.load(ds, game); core.disk = {};
+            h.main_menu(); h.choose("console");
+            auto state = h.state();
+            auto found = std::find(state["ids"].begin(), state["ids"].end(), Json("ds_motion_pointer"));
+            check(found != state["ids"].end(), "missing DS motion setting");
+            auto index = size_t(found - state["ids"].begin());
+            check(state["title"] == "Nintendo DS settings" &&
+                  state["icons"][index] == "motion-control" && state["values"][index] == "Off",
+                  "DS motion label/icon/default");
+            h.choose("ds_motion_pointer");
+            check(h.state()["dropdown"] == Json::array({"On", "Off"}), "DS motion choices");
+            h.choice("On");
+            Json persisted; std::ifstream(settings.config) >> persisted;
+            check(settings.ds_motion_pointer && persisted["ds_motion_pointer"] == true, "DS motion global persistence");
+            for (unsigned axis = 0; axis < 2; ++axis) {
+                auto key = ds_gyro_sensitivity_keys[axis];
+                auto other = ds_gyro_sensitivity_keys[1 - axis];
+                h.main_menu(); h.choose("console");
+                state = h.state();
+                found = std::find(state["ids"].begin(), state["ids"].end(), Json(key));
+                check(found != state["ids"].end(), "missing gyro axis sensitivity setting");
+                index = size_t(found - state["ids"].begin());
+                check(state["icons"][index] == "motion-control" && state["values"][index] == "100%" &&
+                      state["rows"][index] == (axis == 0 ? "Gyro sensitivity — X-axis" : "Gyro sensitivity — Y-axis"),
+                      "axis sensitivity default/icon/label");
+                h.choose(key); h.dropdown_size();
+                Json expected = Json::array();
+                for (int percent : ds_gyro_sensitivities) expected.push_back(std::to_string(percent) + "%");
+                check(h.state()["dropdown"] == expected,
+                      "gyro sensitivity choices");
+                int general = axis == 0 ? 120 : 160, per_game = axis == 0 ? 60 : 180;
+                auto before = settings.ds_gyro_sensitivity;
+                h.choice(std::to_string(general) + "%");
+                std::ifstream(settings.config) >> persisted;
+                check(settings.ds_gyro_sensitivity[axis] == general && persisted[key] == general &&
+                      settings.ds_gyro_sensitivity[1 - axis] == before[1 - axis], "axis sensitivity global isolation/persistence");
+                h.main_menu(); h.choose("pergame"); h.choose("console"); h.choose(key);
+                auto inherited = "Default (" + std::to_string(general) + "%)";
+                check(h.state()["dropdown"][0] == inherited, "axis sensitivity inherited label");
+                h.choice(std::to_string(per_game) + "%");
+                check(settings.value(key) == per_game && settings.ds_gyro_sensitivity[axis] == general &&
+                      settings.value(other) == before[1 - axis], "axis sensitivity profile isolation");
+                std::ifstream(settings.config) >> persisted;
+                check(persisted["profiles"][settings.active_game]["frontend"][key] == per_game,
+                      "axis sensitivity profile persistence");
+                h.choose(key); h.choice(inherited);
+                check(!settings.overridden(key) && settings.value(key) == general, "axis sensitivity Default inheritance");
+            }
+            settings.set_value("ds_gyro_sensitivity_x", 127);
+            settings.set_value("ds_gyro_sensitivity_y", 77, true);
+            auto verify_saved = [&](const char* key, const char* label) {
+                auto state = h.state();
+                auto found = std::find(state["ids"].begin(), state["ids"].end(), Json(key));
+                check(found != state["ids"].end() && state["values"][size_t(found - state["ids"].begin())] == label,
+                      "saved non-preset sensitivity displayed the wrong value");
+                h.choose(key);
+                state = h.state();
+                check(state["dropdown"][state["dropdown_selection"].get<int>()] == label,
+                      "saved sensitivity was missing or not selected in dropdown");
+                h.key(SDL_SCANCODE_LEFT);
+            };
+            h.main_menu(); h.choose("console");
+            verify_saved("ds_gyro_sensitivity_x", "127%");
+            h.main_menu(); h.choose("pergame"); h.choose("console");
+            verify_saved("ds_gyro_sensitivity_x", "Default (127%)");
+            verify_saved("ds_gyro_sensitivity_y", "77%");
+            check(settings.ds_gyro_sensitivity[0] == 127 && settings.value("ds_gyro_sensitivity_y") == 77,
+                  "viewing saved sensitivity changed it");
+            settings.inherit("ds_gyro_sensitivity_y");
+            h.main_menu(); h.choose("pergame"); h.choose("console"); h.choose("ds_motion_pointer");
+            check(h.state()["dropdown"] == Json::array({"Default (On)", "On", "Off"}), "DS motion inheritance choices");
+            h.choice("Off");
+            check(settings.value("ds_motion_pointer") == false && settings.ds_motion_pointer &&
+                  settings.overridden("ds_motion_pointer"), "DS motion profile isolation");
+            std::ifstream(settings.config) >> persisted;
+            check(persisted["profiles"][settings.active_game]["frontend"]["ds_motion_pointer"] == false,
+                  "DS motion profile persistence");
+            h.choose("ds_motion_pointer"); h.choice("Default (On)");
+            check(!settings.overridden("ds_motion_pointer") && settings.value("ds_motion_pointer") == true,
+                  "DS motion Default inheritance");
+            h.main_menu(); h.choose("console"); h.choose("ds_motion_pointer"); h.choice("Off");
+            menu.stop_game(); h.frame();
+            check(!input.motion_pad && !input.motion_active, "stop retained motion state");
+        }
         input.removed(id); SDL_DetachVirtualJoystick(id);
         std::cout << "PASS: menu centering/translucency, player badges, larger unboxed descriptions, navigation, dropdowns, profiles, discs, directories and notifications\n";
         return 0;

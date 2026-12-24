@@ -48,6 +48,10 @@ int main() {
         check(line == "fontfile = " + (root / "new/system/font.bmp").string(), "absolute config paths not relocated");
         Settings settings(root / "settings");
         check(settings.rumble && settings.general_value("rumble") == true, "rumble default On");
+        check(!settings.ds_motion_pointer && settings.value("ds_motion_pointer") == false, "motion default Off");
+        check(settings.ds_gyro_sensitivity == std::array<int, 2>{100, 100} &&
+              settings.value("ds_gyro_sensitivity_x") == 100 && settings.value("ds_gyro_sensitivity_y") == 100,
+              "gyro sensitivity default");
         check(settings.pause_on_controller_disconnect &&
               settings.general_value("pause_on_controller_disconnect") == true, "disconnect pause default");
         // Old settings files without the new key must retain automatic pausing.
@@ -58,12 +62,18 @@ int main() {
             Settings loaded(legacy);
             check(loaded.pause_on_controller_disconnect && loaded.fps, "legacy disconnect pause default");
             check(loaded.rumble, "legacy rumble default");
+            check(!loaded.ds_motion_pointer, "legacy motion default");
+            check(loaded.ds_gyro_sensitivity == std::array<int, 2>{100, 100}, "legacy sensitivity default");
         }
         settings.set_value("pause_on_controller_disconnect", false);
         settings.set_value("rumble", false);
+        settings.set_value("ds_motion_pointer", true);
         settings.fps = true; settings.display = "test"; settings.options["x"] = "y";
         settings.ps1_analog = {true, false}; settings.nes_multitap = "four_score"; settings.write();
         Settings roundtrip(root / "settings");
+        check(roundtrip.ds_motion_pointer && roundtrip.value("ds_motion_pointer") == true, "motion On roundtrip");
+        roundtrip.set_value("ds_motion_pointer", false); roundtrip.write();
+        check(!Settings(root / "settings").ds_motion_pointer, "motion Off roundtrip");
         check(!roundtrip.rumble && roundtrip.value("rumble") == false, "rumble Off roundtrip");
         roundtrip.set_value("rumble", true); roundtrip.write();
         check(Settings(root / "settings").rumble, "rumble On roundtrip");
@@ -106,6 +116,9 @@ int main() {
         check(profile_settings.value("rumble") == true, "profile bypassed the global rumble policy");
         profile_settings.profiles.clear();
         profile_settings.set_value("fps", true, true);
+        profile_settings.set_value("ds_motion_pointer", true, true);
+        check(profile_settings.value("ds_motion_pointer") == true && !profile_settings.ds_motion_pointer,
+              "motion override leaked globally");
         profile_settings.set_value("ps1_analog_1", true, true);
         profile_settings.set_value("nes_multitap", "famicom", true);
         profile_settings.options["swanstation_ControllerPorts_MultitapMode"] = "Disabled";
@@ -116,6 +129,7 @@ int main() {
         check(profile_settings.option_value("fixture") == "override" && profile_settings.options.at("fixture") == "general",
             "per-game option leaked globally");
         profile_settings.activate_game(game_b);
+        check(profile_settings.value("ds_motion_pointer") == false, "motion override leaked to another game");
         check(profile_settings.value("fps") == false && profile_settings.option_value("fixture") == "general", "profile leaked to another game");
         check(profile_settings.value("nes_multitap") == "auto" &&
               profile_settings.option_value("swanstation_ControllerPorts_MultitapMode") == "Disabled", "multitap profile leaked");
@@ -123,6 +137,11 @@ int main() {
         profile_settings.write();
         Settings restored_profile(root / "profile-data");
         restored_profile.activate_game(game_a);
+        check(restored_profile.value("ds_motion_pointer") == true, "motion profile roundtrip");
+        restored_profile.inherit("ds_motion_pointer");
+        restored_profile.set_value("ds_motion_pointer", true);
+        check(!restored_profile.overridden("ds_motion_pointer") && restored_profile.value("ds_motion_pointer") == true,
+              "motion inheritance");
         check(restored_profile.value("fps") == true && restored_profile.option_value("fixture") == "override", "profile roundtrip");
         check(restored_profile.value("nes_multitap") == "famicom" &&
               restored_profile.option_value("swanstation_ControllerPorts_MultitapMode") == "BothPorts", "multitap profile roundtrip");
@@ -138,6 +157,90 @@ int main() {
             restored_profile.option_value("fixture") == "updated-general", "inheritance did not follow general setting");
         restored_profile.activate_game(root / "moved/a.cue");
         check(!restored_profile.overridden("ps1_analog_1"), "profiles are not tied to location");
+        {
+            Settings speeds(root / "gyro-speeds");
+            check(ds_gyro_sensitivities.size() == 76, "gyro preset count");
+            int expected = 25;
+            for (int percent : ds_gyro_sensitivities) {
+                check(percent == expected, "gyro presets must advance by 5%");
+                expected += 5;
+            }
+            check(expected == 405, "gyro presets must include 400%");
+            for (const auto* key : ds_gyro_sensitivity_keys) for (int percent : ds_gyro_sensitivities) {
+                speeds.set_value(key, percent);
+                speeds.activate_game(game_a);
+                int override = percent == 50 ? 200 : 50;
+                speeds.set_value(key, override, true);
+                speeds.write();
+                Settings loaded(speeds.root);
+                check(loaded.ds_gyro_sensitivity == speeds.ds_gyro_sensitivity, "axis sensitivity global roundtrip");
+                loaded.activate_game(game_a);
+                check(loaded.value(key) == override &&
+                      loaded.general_value(key) == percent, "axis sensitivity profile roundtrip/isolation");
+                loaded.activate_game(game_b);
+                check(loaded.value(key) == percent, "axis sensitivity profile leaked");
+                loaded.activate_game(game_a); loaded.inherit(key);
+                check(!loaded.overridden(key) && loaded.value(key) == percent, "axis sensitivity Default inheritance");
+            }
+            // A menu preset edit must not invalidate settings from an earlier
+            // build, either globally or in a game profile.
+            for (const auto* key : ds_gyro_sensitivity_keys) for (int old : {25, 75, 125, 127, 300, 400}) {
+                speeds.set_value(key, old);
+                speeds.set_value(key, old, true);
+                speeds.write();
+                Settings loaded(speeds.root); loaded.activate_game(game_a);
+                check(loaded.general_value(key) == old && loaded.value(key) == old,
+                      "saved non-preset sensitivity was lost or rejected");
+            }
+            auto profiles = speeds.profiles;
+            auto general = speeds.ds_gyro_sensitivity;
+            for (const Json invalid : {Json(), Json(true), Json("100"), Json(100.5), Json(0), Json(-25),
+                                       Json(24), Json(401), Json(uint64_t(-1))}) {
+                for (const auto* key : ds_gyro_sensitivity_keys) for (bool per_game : {false, true}) {
+                    bool rejected = false;
+                    try { speeds.set_value(key, invalid, per_game); } catch (...) { rejected = true; }
+                    check(rejected && speeds.ds_gyro_sensitivity == general && speeds.profiles == profiles,
+                          "invalid sensitivity changed preferences");
+                }
+            }
+            speeds.set_value("ds_gyro_sensitivity_x", Json(100u)); // Parsed positive JSON integers may be unsigned.
+            speeds.profiles[speeds.active_game]["frontend"]["ds_gyro_sensitivity_x"] = -1;
+            bool rejected = false;
+            try { speeds.value("ds_gyro_sensitivity_x"); } catch (...) { rejected = true; }
+            check(rejected, "invalid loaded sensitivity profile was accepted");
+            std::ofstream(speeds.config) << R"({"ds_gyro_sensitivity_x":100.5})";
+            rejected = false;
+            try { Settings invalid(speeds.root); } catch (...) { rejected = true; }
+            check(rejected, "invalid loaded global sensitivity was accepted");
+        }
+        {
+            Settings old(root / "shared-gyro-speed");
+            Json shared{{"ds_gyro_sensitivity", 200},
+                {"profiles", {{Settings::game_identity(game_a), {{"frontend", {{"ds_gyro_sensitivity", 50}}}}}}}};
+            std::ofstream(old.config) << shared;
+            Settings both(old.root); both.activate_game(game_a);
+            check(both.ds_gyro_sensitivity == std::array<int, 2>{200, 200} &&
+                  both.value("ds_gyro_sensitivity_x") == 50 && both.value("ds_gyro_sensitivity_y") == 50,
+                  "shared sensitivity was not preserved on both axes");
+            Json legacy{{"ds_gyro_sensitivity", 200}, {"ds_gyro_sensitivity_y", 75},
+                {"profiles", {{Settings::game_identity(game_a), {{"frontend",
+                    {{"ds_gyro_sensitivity", 50}, {"ds_gyro_sensitivity_x", 125}}}}}}}};
+            std::ofstream(old.config) << legacy;
+            Settings migrated(old.root);
+            check(migrated.ds_gyro_sensitivity == std::array<int, 2>{200, 75}, "shared global speed migration");
+            migrated.activate_game(game_a);
+            check(migrated.value("ds_gyro_sensitivity_x") == 125 && migrated.value("ds_gyro_sensitivity_y") == 50,
+                  "shared speed migration overwrote an explicit axis or lost a profile");
+            migrated.write();
+            Json saved; std::ifstream(migrated.config) >> saved;
+            check(!saved.contains("ds_gyro_sensitivity") &&
+                  !saved["profiles"][migrated.active_game]["frontend"].contains("ds_gyro_sensitivity"),
+                  "obsolete shared speed was persisted");
+            Settings restored(old.root); restored.activate_game(game_a);
+            restored.inherit("ds_gyro_sensitivity_x");
+            check(restored.value("ds_gyro_sensitivity_x") == 200 && restored.value("ds_gyro_sensitivity_y") == 50,
+                  "axis inheritance changed the other migrated axis");
+        }
         {
             Settings modes(root / "ps1-modes");
             auto game = root / "games/controller.cue";
