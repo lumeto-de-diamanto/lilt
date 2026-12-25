@@ -223,8 +223,9 @@ void Menu::add_frontend(const std::string& key, const std::string& label,
         for (const auto& choice : choices) if (choice.value == general) { label = choice.label; break; }
         choices.insert(choices.begin(), {"Default (" + label + ")", {}, true});
     }
-    Json selected = per_game ? settings.value(key) : general;
-    bool inherited = per_game && !settings.overridden(key);
+    bool temporary = settings.launch_overridden(key);
+    Json selected = per_game || temporary ? settings.value(key) : general;
+    bool inherited = per_game && !settings.overridden(key) && !temporary;
     row.choices = choices;
     for (size_t n = 0; n < choices.size(); ++n) {
         if ((inherited && choices[n].inherit) || (!inherited && !choices[n].inherit && choices[n].value == selected)) {
@@ -260,8 +261,9 @@ void Menu::add_option(const Option& option, bool per_game) {
     };
     if (per_game) row.choices.push_back({"Default (" + friendly(settings.options.at(option.key)) + ")", {}, true});
     for (const auto& value : option.values) row.choices.push_back({friendly(value), value});
-    auto value = per_game ? settings.option_value(option.key) : settings.options.at(option.key);
-    bool inherited = per_game && !settings.overridden(option.key, true);
+    bool temporary = settings.launch_overridden(option.key, true);
+    auto value = per_game || temporary ? settings.option_value(option.key) : settings.options.at(option.key);
+    bool inherited = per_game && !settings.overridden(option.key, true) && !temporary;
     for (size_t n = 0; n < row.choices.size(); ++n)
         if ((inherited && row.choices[n].inherit) ||
             (!inherited && !row.choices[n].inherit && row.choices[n].value == value)) {
@@ -410,9 +412,7 @@ void Menu::add_disc() {
 
 void Menu::choose_directory(const std::string& key) {
     if (core.loaded) return;
-    fs::path path = key == "cores" ? settings.cores : key == "games" ? settings.browser_start() :
-        key == "data" ? (settings.next_data.empty() ? settings.root : settings.next_data) :
-        key == "system" ? settings.system : settings.saves;
+    fs::path path = settings.effective_directory(key);
     std::error_code error;
     while (!path.empty() && !fs::is_directory(path, error)) { path = path.parent_path(); error.clear(); }
     if (path.empty()) path = settings.browser_start();
@@ -436,7 +436,7 @@ void Menu::launch(const fs::path& path) {
         core.load(path, pending_game);
         apply_settings(true);
         settings.preferred_cores[Settings::game_identity(pending_game)] = path.string();
-        settings.browse = last_game_browser;
+        settings.remember_browser(last_game_browser);
         settings.write();
         pause(false);
     } catch (const std::exception& e) {
@@ -566,7 +566,9 @@ void Menu::rebuild() {
             for (const auto& [key, label] : std::vector<std::pair<std::string, std::string>>{
                 {"cores", "Cores"}, {"games", "Games"}, {"data", "Data"},
                 {"system", "Firmware"}, {"saves", "Saves"}}) {
-                Row row; row.id = key; row.label = label; row.value = settings.directory(key).string();
+                Row row; row.id = key; row.label = label;
+                row.value = (settings.launch_directories.contains(key) ?
+                    settings.effective_directory(key) : settings.directory(key)).string();
                 row.description = core.loaded ? "Stop the game before changing directories." :
                     key == "data" ? "Choose the data directory for the next launch." : "Choose a directory without moving existing files.";
                 if (auto warning = settings.directory_warnings.find(key); warning != settings.directory_warnings.end())
@@ -598,6 +600,7 @@ void Menu::rebuild() {
                         const auto& key = location.directory_key;
                         settings.set_directory(key, directory);
                         settings.write();
+                        if (key == "games") last_game_browser = directory;
                     } catch (...) { settings = previous; throw; }
                     back();
                 };

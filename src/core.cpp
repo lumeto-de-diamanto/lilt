@@ -127,7 +127,7 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
     game = fs::absolute(content_path).lexically_normal();
     if (!fs::is_regular_file(game)) throw std::runtime_error("Game file not found: " + game.string());
     core_path = path.string();
-    system_dir = settings.system.string();
+    system_dir = settings.effective_directory("system").string();
     save_dir = settings.saves.string();
     content_dir = game.parent_path().string();
     options.clear(); categories.clear(); active_options.clear(); unsupported.clear(); controllers.clear();
@@ -432,18 +432,22 @@ void Core::register_option(Option option, const char* default_value) {
     if (std::find(option.values.begin(), option.values.end(), value) == option.values.end())
         value = option.default_value;
     auto effective = settings.option_value(option.key);
-    if (std::find(option.values.begin(), option.values.end(), effective) == option.values.end()) effective = value;
+    if (std::find(option.values.begin(), option.values.end(), effective) == option.values.end()) {
+        if (settings.launch_overridden(option.key, true)) throw std::runtime_error("Invalid launch core option value.");
+        effective = value;
+    }
     active_options[option.key] = effective;
     auto existing = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.key == option.key; });
     if (existing != options.end()) *existing = std::move(option);
     else options.push_back(std::move(option));
 }
 
-void Core::change_option(const std::string& key, const std::string& value, bool per_game) {
+void Core::change_option(const std::string& key, const std::string& value, bool per_game, bool temporary) {
     auto option = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.key == key; });
     if (option != options.end() && std::find(option->values.begin(), option->values.end(), value) == option->values.end())
         throw std::runtime_error("Invalid core option value.");
-    settings.set_option(key, value, per_game);
+    if (temporary) settings.launch_options[key] = value;
+    else settings.set_option(key, value, per_game);
     refresh_options();
 }
 
@@ -602,7 +606,8 @@ bool Core::environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
             auto v = static_cast<retro_variable*>(data);
             auto value = active_options.find(v->key);
-            if (value == active_options.end() && settings.options.contains(v->key))
+            if (value == active_options.end() &&
+                (settings.options.contains(v->key) || settings.launch_overridden(v->key, true)))
                 value = active_options.emplace(v->key, settings.option_value(v->key)).first;
             v->value = value == active_options.end() ? nullptr : value->second.c_str();
             return v->value != nullptr;
@@ -610,7 +615,9 @@ bool Core::environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_SET_VARIABLE: {
             auto v = static_cast<retro_variable*>(data);
             if (!v || !v->key || !v->value) return false;
-            change_option(v->key, v->value, settings.overridden(v->key, true)); return true;
+            // Core-side adjustments to a launch-only value must stay temporary.
+            change_option(v->key, v->value, settings.overridden(v->key, true),
+                          settings.launch_overridden(v->key, true)); return true;
         }
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
             *static_cast<bool*>(data) = options_dirty; options_dirty = false; return true;

@@ -194,6 +194,33 @@ fs::path Settings::directory(const std::string& key) const {
     throw std::runtime_error("Unknown directory setting: " + key);
 }
 
+fs::path Settings::effective_directory(const std::string& key) const {
+    if (auto found = launch_directories.find(key); found != launch_directories.end()) return found->second;
+    if (key == "system") return system;
+    if (key == "saves") return saves;
+    if (key == "cores") return cores;
+    if (key == "games") return browser_start();
+    if (key == "data") return next_data.empty() ? root : next_data;
+    return directory(key);
+}
+
+void Settings::override_directory(const std::string& key, const fs::path& path) {
+    if (key != "games" && key != "system") throw std::runtime_error("Unsupported launch directory: " + key);
+    // Resolution may report a runtime fallback, but must not replace the saved
+    // configured path (including an already-active fallback for that setting).
+    auto previous = directory_fallbacks;
+    struct Restore {
+        std::map<std::string, fs::path>& current;
+        std::map<std::string, fs::path>& previous;
+        ~Restore() { current.swap(previous); }
+    } restore{directory_fallbacks, previous};
+    launch_directories[key] = resolve_directory(key, expanded_directory(path), key == "system");
+}
+
+void Settings::remember_browser(const fs::path& path) {
+    if (!launch_directories.contains("games")) browse = path;
+}
+
 void Settings::set_directory(const std::string& key, const fs::path& path) {
     auto checked = checked_directory(path);
     if (key == "data") next_data = checked;
@@ -204,9 +231,12 @@ void Settings::set_directory(const std::string& key, const fs::path& path) {
     else throw std::runtime_error("Unknown directory setting: " + key);
     directory_fallbacks.erase(key);
     directory_warnings.erase(key);
+    launch_directories.erase(key);
 }
 
 fs::path Settings::browser_start() const {
+    if (auto found = launch_directories.find("games"); found != launch_directories.end())
+        return available_directory(found->second) ? found->second : home();
     if (!game_directory.empty()) return available_directory(game_directory) ? game_directory : home();
     if (available_directory(browse)) return browse;
     return home();
@@ -214,10 +244,12 @@ fs::path Settings::browser_start() const {
 
 void Settings::set_game_directory(const fs::path& directory) {
     if (directory.empty()) {
-        game_directory.clear(); directory_fallbacks.erase("games"); directory_warnings.erase("games"); return;
+        game_directory.clear(); directory_fallbacks.erase("games"); directory_warnings.erase("games");
+        launch_directories.erase("games"); return;
     }
     game_directory = expanded_directory(directory);
     resolve_directory("games", game_directory, false);
+    launch_directories.erase("games");
 }
 
 fs::path Settings::checked_directory(const fs::path& directory) {
@@ -266,8 +298,16 @@ bool Settings::overridden(const std::string& key, bool option) const {
     return profile.contains(group) && profile.at(group).is_object() && profile.at(group).contains(key);
 }
 
+bool Settings::launch_overridden(const std::string& key, bool option) const {
+    if (option) return launch_options.contains(key);
+    if (int port = ps1_mode_port(key); port >= 0)
+        return launch_overridden("ps1_analog_" + std::to_string(port)) || launch_overridden(ps1_force_key(port), true);
+    return launch_frontend.contains(key);
+}
+
 Json Settings::value(const std::string& key) const {
     if (key == "rumble") return general_value(key); // A global hardware-output policy, not a game preference.
+    if (auto found = launch_frontend.find(key); found != launch_frontend.end()) return found->second;
     // Compose old profiles without rewriting their independent overrides.
     if (int port = ps1_mode_port(key); port >= 0)
         return !value("ps1_analog_" + std::to_string(port)).get<bool>() ? "digital" :
@@ -314,6 +354,7 @@ void Settings::set_value(const std::string& key, const Json& new_value, bool per
     else if (key == "nes_multitap") nes_multitap = new_value.get<std::string>();
     else if (key == "ps1_analog_0") ps1_analog[0] = new_value.get<bool>();
     else if (key == "ps1_analog_1") ps1_analog[1] = new_value.get<bool>();
+    launch_frontend.erase(key); // An explicit user edit replaces this launch override.
 }
 
 void Settings::inherit(const std::string& key, bool option) {
@@ -322,6 +363,8 @@ void Settings::inherit(const std::string& key, bool option) {
         inherit(ps1_force_key(port), true);
         return;
     }
+    if (option) launch_options.erase(key);
+    else launch_frontend.erase(key);
     if (!overridden(key, option)) return;
     auto& profile = profiles[active_game];
     const char* group = option ? "options" : "frontend";
@@ -331,6 +374,7 @@ void Settings::inherit(const std::string& key, bool option) {
 }
 
 std::string Settings::option_value(const std::string& key) const {
+    if (auto found = launch_options.find(key); found != launch_options.end()) return found->second;
     if (overridden(key, true)) return profiles.at(active_game).at("options").at(key).get<std::string>();
     auto found = options.find(key);
     return found == options.end() ? "" : found->second;
@@ -341,6 +385,7 @@ void Settings::set_option(const std::string& key, const std::string& new_value, 
         if (active_game.empty()) throw std::runtime_error("No game profile is active.");
         profiles[active_game]["options"][key] = new_value;
     } else options[key] = new_value;
+    launch_options.erase(key);
 }
 
 std::string Settings::keyboard_binding(unsigned input) const {

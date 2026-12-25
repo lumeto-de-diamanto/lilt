@@ -54,11 +54,11 @@ Arguments arguments(int argc, char** argv) {
             std::cout << "Lilt - personal Linux Libretro frontend\n"
                 "  --core FILE --game FILE  Launch directly\n"
                 "  --data-dir DIR          Isolate settings, saves and system files\n"
-                "  --games-dir DIR         Set the base game directory\n"
-                "  --system-dir DIR        Override firmware directory (cores may write here)\n"
+                "  --games-dir DIR         Override the game directory for this launch\n"
+                "  --system-dir DIR        Override firmware for this launch (cores may write here)\n"
                 "  --import-retroarch DIR  Copy missing system/saves from a RetroArch data root\n"
-                "  --windowed              Start in a window, ignoring fullscreen preference\n"
-                "  --option KEY=VALUE      Override a core option (repeatable)\n"
+                "  --windowed              Override fullscreen for this launch\n"
+                "  --option KEY=VALUE      Override a core option for this launch (repeatable)\n"
                 "  --frames N --hidden     Bounded smoke test (still needs an OpenGL display)\n"
                 "  --ui-frames N           Bounded menu-only test / screenshot\n"
                 "  --unthrottled           Benchmark core throughput, not normal gameplay\n"
@@ -79,10 +79,11 @@ ImportResult import_retroarch(Settings& settings, const fs::path& from) {
         (!fs::is_directory(from / "system") && !fs::is_directory(from / "saves")))
         throw std::runtime_error("Choose a RetroArch data folder containing system/ or saves/.");
     ImportResult total;
+    auto system = settings.effective_directory("system");
     for (const char* folder : {"system", "saves"}) {
         if (!fs::is_directory(from / folder)) continue;
-        auto result = copy_missing(from / folder, std::string(folder) == "system" ? settings.system : settings.saves,
-            {{fs::weakly_canonical(from / "system").string(), settings.system.string()},
+        auto result = copy_missing(from / folder, std::string(folder) == "system" ? system : settings.saves,
+            {{fs::weakly_canonical(from / "system").string(), system.string()},
              {fs::weakly_canonical(from / "saves").string(), settings.saves.string()}});
         total.copied += result.copied; total.skipped += result.skipped;
     }
@@ -107,12 +108,11 @@ int main(int argc, char** argv) {
     try {
         auto args = arguments(argc, argv);
         Settings settings(args.data);
-        if (args.windowed) settings.fullscreen = false;
-        if (!args.system.empty())
-            settings.system = settings.resolve_directory("system", fs::absolute(args.system), true);
-        if (!args.games.empty()) settings.set_game_directory(args.games);
+        if (args.windowed) settings.launch_frontend["fullscreen"] = false;
+        if (!args.system.empty()) settings.override_directory("system", args.system);
+        if (!args.games.empty()) settings.override_directory("games", args.games);
         for (const auto& [key, warning] : settings.directory_warnings) std::cerr << warning << '\n';
-        for (const auto& [key, value] : args.options) settings.options[key] = value;
+        settings.launch_options = args.options;
         if (!args.import.empty()) {
             auto r = import_retroarch(settings, args.import);
             std::cout << "Imported " << r.copied << " files; skipped " << r.skipped << ".\n";
@@ -143,8 +143,6 @@ int main(int argc, char** argv) {
         Menu app(settings, video, input, core);
         if (!args.game.empty()) {
             core.load(args.core, args.game);
-            for (const auto& [key, value] : args.options)
-                core.change_option(key, value, settings.overridden(key, true));
             app.apply_settings(true);
             app.pause(false);
         }
@@ -276,6 +274,8 @@ int main(int argc, char** argv) {
                 {"logical_width", logical_width}, {"logical_height", logical_height},
                 {"presented_rect_px", presented_rect}};
             Json report{{"core", core.path.string()}, {"game", core.game.string()}, {"frames", core.frames},
+                {"directories", {{"data", settings.root.string()}, {"games", app.game_browser_path().string()},
+                    {"system", core.loaded ? core.system_dir : settings.effective_directory("system").string()}}},
                 {"video_callbacks", core.video_frames}, {"hardware", video.hardware}, {"renderer", video.renderer},
                 {"video_driver", SDL_GetCurrentVideoDriver()},
                 {"display", SDL_GetDisplayName(SDL_GetDisplayForWindow(video.window))},
@@ -295,7 +295,7 @@ int main(int argc, char** argv) {
             std::cout << text;
         }
         core.unload();
-        settings.browse = app.game_browser_path();
+        settings.remember_browser(app.game_browser_path());
         settings.write();
         return 0;
     } catch (const std::exception& e) {

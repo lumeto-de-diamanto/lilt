@@ -194,10 +194,8 @@ static void overlay_and_startup_tests(const Frontend& app) {
     require(saved["ds_gyro_sensitivity_x"] == 150 && saved["ds_gyro_sensitivity_y"] == 127,
             "startup changed existing sensitivity settings");
     auto games = app.root / "game-library"; fs::create_directories(games);
-    app.run({"--data-dir", legacy.string(), "--games-dir", games.string(), "--ui-frames", "2", "--hidden"});
-    saved = Json::parse(test::read(legacy / "settings.json"));
-    require(saved["game_directory"] == games.string() && saved["browse"] == games.string(), "CLI game directory was ignored");
-    saved["browse"] = app.root.string(); test::write(legacy / "settings.json", saved.dump());
+    saved["game_directory"] = games.string(); saved["browse"] = app.root.string();
+    test::write(legacy / "settings.json", saved.dump());
     app.menu(legacy);
     require(Json::parse(test::read(legacy / "settings.json"))["browse"] == games.string(),
             "startup ignored the configured game directory");
@@ -206,6 +204,97 @@ static void overlay_and_startup_tests(const Frontend& app) {
     saved = Json::parse(test::read(legacy / "settings.json"));
     require(saved["game_directory"] == games.string() && saved["browse"] == std::getenv("HOME") &&
             fallback["menu"]["directory_warnings"].contains("games"), "missing games lost their preference or warning");
+}
+
+static void cli_override_tests(const Frontend& app) {
+    auto data = app.root / "cli-data", game = app.root / "cli.8888";
+    auto saved_games = app.root / "saved-games", launch_games = app.root / "launch-games";
+    auto saved_system = app.root / "saved-system", launch_system = app.root / "launch-system";
+    fs::create_directories(saved_games); fs::create_directories(launch_games);
+    fs::create_directories(saved_system); fs::create_directories(launch_system);
+    test::write(game, "fixture");
+    Json profile{{"frontend", {{"fullscreen", true}}}, {"options", {{"fixture_color", "red"}}}};
+    test::write(data / "settings.json", Json{{"fullscreen", true},
+        {"system", saved_system.string()}, {"game_directory", saved_games.string()}, {"browse", saved_games.string()},
+        {"options", {{"fixture_color", "red"}}}, {"profiles", {{game.string(), profile}}}}.dump());
+    auto before = Json::parse(test::read(data / "settings.json"));
+    auto shot = app.root / "cli.ppm", report = app.root / "cli.json";
+    std::vector<std::string> command{
+        "--core", app.fixture.string(), "--game", game.string(), "--data-dir", data.string(),
+        "--frames", "3", "--hidden", "--screenshot", shot.string(), "--report", report.string()};
+    auto temporary = command;
+    temporary.insert(temporary.end(), {"--windowed", "--option", "fixture_color=green",
+        "--option", "launch_only_key=temporary", "--system-dir", launch_system.string(),
+        "--games-dir", launch_games.string()});
+    app.run(temporary);
+    color(Image(shot), true);
+    auto stats = Json::parse(test::read(report));
+    require(!stats["fullscreen"].get<bool>(), "windowed override lost to a saved game profile");
+    auto after = Json::parse(test::read(data / "settings.json"));
+    for (const char* key : {"fullscreen", "system", "game_directory", "browse", "options", "profiles"})
+        require(after.at(key) == before.at(key), "CLI override leaked into saved preferences");
+    require(stats.at("directories").at("system") == launch_system.string() &&
+            stats.at("directories").at("games") == launch_games.string(), "directory overrides were not used");
+
+    // A later normal launch must still use the saved profile and directories.
+    app.run(command); color(Image(shot), false);
+    stats = Json::parse(test::read(report));
+    require(stats["fullscreen"].get<bool>() && stats.at("directories").at("system") == saved_system.string() &&
+            stats.at("directories").at("games") == saved_games.string(), "CLI overrides survived another process");
+
+    // CLI wins over a conflicting profile, but must not rewrite that profile.
+    before = Json::parse(test::read(data / "settings.json"));
+    before["profiles"][game.string()]["options"]["fixture_color"] = "green";
+    test::write(data / "settings.json", before.dump());
+    auto repeated = command;
+    repeated.insert(repeated.end(), {"--option", "fixture_color=green", "--option", "fixture_color=red"});
+    app.run(repeated); color(Image(shot), false);
+    after = Json::parse(test::read(data / "settings.json"));
+    require(after["options"] == before["options"] && after["profiles"] == before["profiles"],
+            "repeated option flags rewrote the saved default/profile");
+    auto invalid = command; invalid.insert(invalid.end(), {"--option", "fixture_color=invalid"});
+    auto stored = test::read(data / "settings.json");
+    app.run(invalid, false);
+    require(test::read(data / "settings.json") == stored, "rejected CLI value modified settings");
+
+    // With no prior settings, persist real defaults, not the temporary flags.
+    auto fresh = app.root / "cli-fresh";
+    app.run({"--core", app.fixture.string(), "--game", game.string(), "--data-dir", fresh.string(),
+        "--frames", "2", "--hidden", "--windowed", "--option", "fixture_color=green",
+        "--system-dir", launch_system.string(), "--games-dir", launch_games.string()});
+    auto defaults = Json::parse(test::read(fresh / "settings.json"));
+    require(defaults["fullscreen"].get<bool>() && defaults["options"]["fixture_color"] == "red" &&
+            defaults["game_directory"] == "" && defaults["system"] == (fresh / "system").string() &&
+            defaults["browse"] != launch_games.string(), "first launch saved temporary flags as defaults");
+
+    // The same directory policy applies to a menu-only launch and to fallbacks.
+    app.run({"--data-dir", data.string(), "--ui-frames", "2", "--windowed",
+        "--games-dir", launch_games.string(), "--system-dir", launch_system.string(), "--report", report.string()});
+    stats = Json::parse(test::read(report));
+    after = Json::parse(test::read(data / "settings.json"));
+    require(!stats["fullscreen"].get<bool>() && stats["directories"]["games"] == launch_games.string() &&
+            after["game_directory"] == saved_games.string() && after["browse"] == saved_games.string() &&
+            after["fullscreen"].get<bool>(), "menu-only launch persisted a temporary setting");
+    auto blocker = app.root / "cli-directory-blocker"; test::write(blocker, "fixture");
+    auto fallback = command;
+    fallback.insert(fallback.end(), {"--windowed", "--system-dir", (blocker / "system").string(),
+        "--games-dir", (blocker / "games").string()});
+    app.run(fallback);
+    stats = Json::parse(test::read(report)); after = Json::parse(test::read(data / "settings.json"));
+    require(stats["directories"]["games"] == std::getenv("HOME") &&
+            stats["directories"]["system"] == (fs::path(std::getenv("HOME")) / ".local/share/lilt/system").string() &&
+            after["system"] == saved_system.string() && after["game_directory"] == saved_games.string() &&
+            after["browse"] == saved_games.string(), "CLI directory fallback overwrote saved paths");
+
+    // A saved path already using a fallback must also survive a valid CLI path.
+    after["system"] = (blocker / "saved-system").string();
+    test::write(data / "settings.json", after.dump());
+    auto valid = command; valid.insert(valid.end(), {"--system-dir", launch_system.string()});
+    app.run(valid);
+    stats = Json::parse(test::read(report));
+    require(stats["directories"]["system"] == launch_system.string() &&
+            Json::parse(test::read(data / "settings.json"))["system"] == after["system"],
+            "CLI directory displaced an existing saved-path fallback");
 }
 
 static void directory_tests(const Frontend& app) {
@@ -264,6 +353,7 @@ int main(int argc, char** argv) {
         Frontend app{fs::absolute(argv[1]), fs::absolute(argv[2]), environment.root};
         software_tests(app);
         hardware_test(app);
+        cli_override_tests(app);
         overlay_and_startup_tests(app);
         directory_tests(app);
         std::cout << "PASS: frontend startup, video/audio, SRAM, timing reports, FPS visibility and directory recovery\n";

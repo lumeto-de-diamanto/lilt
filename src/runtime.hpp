@@ -172,7 +172,7 @@ struct Core {
     void configure_controllers();
     void set_ps1_analog(unsigned port, bool enabled);
     void save_memory(bool restore = false);
-    void change_option(const std::string& key, const std::string& value, bool per_game = false);
+    void change_option(const std::string& key, const std::string& value, bool per_game = false, bool temporary = false);
     void refresh_options();
     void poll_pointer();
     std::string input_label(unsigned input) const;

@@ -23,6 +23,10 @@ struct Settings {
     // Runtime fallbacks must not replace the user's configured paths on disk.
     std::map<std::string, fs::path> directory_fallbacks;
     std::map<std::string, std::string> directory_warnings;
+    // Launch-only values take precedence at runtime, but are never serialized.
+    std::map<std::string, Json> launch_frontend;
+    std::map<std::string, std::string> launch_options;
+    std::map<std::string, fs::path> launch_directories;
     std::string display;
     bool fullscreen = true, fps = false, multitap = false, linear = false;
     bool pause_on_controller_disconnect = true;
@@ -39,6 +43,9 @@ struct Settings {
     explicit Settings(fs::path data = {});
     void write() const;
     fs::path directory(const std::string& key) const;
+    fs::path effective_directory(const std::string& key) const;
+    void override_directory(const std::string& key, const fs::path& path);
+    void remember_browser(const fs::path& path);
     void set_directory(const std::string& key, const fs::path& path);
     fs::path resolve_directory(const std::string& key, const fs::path& path, bool create, bool warn_missing = true);
     fs::path browser_start() const;
@@ -49,6 +56,7 @@ struct Settings {
     Json general_value(const std::string& key) const;
     Json value(const std::string& key) const;
     bool overridden(const std::string& key, bool option = false) const;
+    bool launch_overridden(const std::string& key, bool option = false) const;
     void set_value(const std::string& key, const Json& value, bool per_game = false);
     void inherit(const std::string& key, bool option = false);
     std::string option_value(const std::string& key) const;

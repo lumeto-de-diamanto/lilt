@@ -333,6 +333,59 @@ static void resizing_tests(MenuHarness& h) {
     h.main();
 }
 
+static void cli_override_tests(MenuHarness& h) {
+    auto* ram = static_cast<unsigned char*>(h.core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+    auto config = h.settings.config;
+    bool fps = h.settings.fps;
+    h.core.change_option("fixture_color", "red");
+    h.settings.set_value("fullscreen", true);
+    h.settings.launch_frontend["fullscreen"] = false;
+    h.settings.launch_options["fixture_color"] = "green";
+    h.menu.apply_settings(); h.core.run();
+    require(ram[14] == 1 && !(SDL_GetWindowFlags(h.video.window) & SDL_WINDOW_FULLSCREEN),
+            "launch values did not take effect");
+    h.display(); h.choose("fps"); h.choice(!fps); h.core.run();
+    Settings saved(h.settings.root);
+    require(saved.fullscreen && saved.options.at("fixture_color") == "red" && saved.fps == !fps && ram[14] == 1,
+            "an unrelated menu save persisted or discarded launch overrides");
+    h.choose("fullscreen");
+    require(h.state()["dropdown_values"][h.state()["dropdown_selection"].get<size_t>()] == false,
+            "fullscreen menu did not show the effective launch value");
+    h.choice(true);
+    require((SDL_GetWindowFlags(h.video.window) & SDL_WINDOW_FULLSCREEN) && Settings(h.settings.root).fullscreen,
+            "explicit menu edit did not replace the windowed override");
+    h.choose("fullscreen"); h.choice(false);
+    h.choose("fps"); h.choice(fps);
+    h.system(); h.choose("category:display"); h.choose("fixture_color");
+    require(h.state()["dropdown_values"][h.state()["dropdown_selection"].get<size_t>()] == "green",
+            "core option menu did not show the launch value");
+    h.settings.config = h.settings.root / "blocked-cli-write"; fs::create_directory(h.settings.config);
+    auto count = notices(h); h.choice("red");
+    h.settings.config = config; h.core.run();
+    error_notice(h, count);
+    require(ram[14] == 1 && Settings(h.settings.root).options.at("fixture_color") == "red",
+            "failed explicit edit did not restore the launch override");
+    h.choose("fixture_color"); h.choice("green"); h.core.run();
+    require(ram[14] == 1 && Settings(h.settings.root).options.at("fixture_color") == "green",
+            "explicit selection of a launch value could not be saved");
+
+    // A core may adjust a CLI-selected option itself; that is not a user save.
+    h.core.change_option("fixture_color", "red");
+    h.settings.set_option("fixture_color", "green", true);
+    h.settings.launch_options["fixture_color"] = "green";
+    h.core.refresh_options();
+    retro_variable adjustment{"fixture_color", "red"};
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &adjustment), "core-side option adjustment");
+    h.core.run(); h.settings.write();
+    saved = Settings(h.settings.root); saved.activate_game(h.core.game);
+    require(ram[14] == 0 && saved.options.at("fixture_color") == "red" &&
+            saved.option_value("fixture_color") == "green", "core-side launch adjustment rewrote a saved game profile");
+    h.system(true); h.choose("category:display"); h.choose("fixture_color"); h.choice(nullptr); h.core.run();
+    require(ram[14] == 0 && !h.settings.overridden("fixture_color", true),
+            "explicit inheritance did not clear temporary/profile overrides");
+    h.main();
+}
+
 static void other_system_tests(MenuHarness& h, const fs::path& fixture, const fs::path& game) {
     auto alias = [&](const char* filename) {
         auto path = fixture.parent_path() / filename;
@@ -400,6 +453,26 @@ static void other_system_tests(MenuHarness& h, const fs::path& fixture, const fs
     h.menu.stop_game(); h.frame();
 }
 
+static void directory_override_tests(MenuHarness& h, const fs::path& root) {
+    auto original_system = h.settings.directory("system");
+    auto launch_games = root / "cli-games", launch_system = root / "cli-system", chosen = root / "chosen-games";
+    fs::create_directories(launch_games); fs::create_directories(launch_system); fs::create_directories(chosen);
+    test::write(launch_games / "temporary.bin", "fixture");
+    h.settings.override_directory("games", launch_games);
+    h.settings.override_directory("system", launch_system);
+    h.main(); h.choose("start");
+    require(h.has((launch_games / "temporary.bin").string()), "browser ignored its temporary directory");
+    h.main(); h.choose("settings"); h.choose("directories"); h.choose("games");
+    h.choose("parent"); h.choose(chosen.string()); h.choose("select-directory");
+    h.settings.remember_browser(h.menu.game_browser_path()); h.settings.write();
+    Settings saved(h.settings.root);
+    require(saved.game_directory == chosen && saved.browser_start() == chosen && saved.browse == chosen &&
+            saved.directory("system") == original_system &&
+            h.settings.effective_directory("system") == launch_system,
+            "explicit directory edit saved an unrelated override or remembered the old CLI browser");
+    h.main();
+}
+
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "usage: menu_tests fixture.so");
@@ -431,10 +504,12 @@ int main(int argc, char** argv) {
         controller_tests(h, id);
         pause_tests(h);
         settings_tests(h);
+        cli_override_tests(h);
         resizing_tests(h);
         h.choose("stop");
         require(!core.loaded && settings.active_game.empty(), "stop retained a loaded game/profile");
         other_system_tests(h, fixture, game);
+        directory_override_tests(h, root);
         h.main(); h.choose("settings"); h.choose("directories");
         auto replacement = root / "replacement"; fs::create_directories(replacement);
         h.choose("data"); h.choose("parent"); h.choose(replacement.string()); h.choose("select-directory");

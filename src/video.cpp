@@ -41,7 +41,7 @@ Video::Video(Settings& settings, bool hidden) {
     SDL_GL_SetSwapInterval(0);
     renderer = reinterpret_cast<const char*>(glGetString(GL_RENDERER));
     std::cerr << "Video: " << SDL_GetCurrentVideoDriver() << ", " << renderer << '\n';
-    if (!hidden) fullscreen(settings.display, settings.fullscreen);
+    if (!hidden) fullscreen(settings.display, settings.value("fullscreen").get<bool>());
 }
 
 Video::~Video() {
