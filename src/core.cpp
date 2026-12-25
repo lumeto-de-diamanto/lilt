@@ -25,6 +25,8 @@ retro_vfs_interface make_vfs() {
         const bool existing = mode & RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING;
         FILE* file = fopen(p, write ? (existing ? "r+b" : (read ? "w+b" : "wb")) : "rb");
         if (!file) return nullptr;
+        struct stat st{};
+        if (fstat(fileno(file), &st) != 0 || S_ISDIR(st.st_mode)) { fclose(file); return nullptr; }
         try { return new retro_vfs_file_handle{file, p}; }
         catch (...) { fclose(file); return nullptr; }
     };
@@ -33,6 +35,8 @@ retro_vfs_interface make_vfs() {
         int r = fclose(f->file); delete f; return r;
     };
     v.size = [](retro_vfs_file_handle* f) -> int64_t {
+        // Include stdio's pending writes without moving the logical cursor.
+        if (fflush(f->file) != 0) return -1;
         struct stat st{};
         return fstat(fileno(f->file), &st) == 0 ? st.st_size : -1;
     };
@@ -40,7 +44,7 @@ retro_vfs_interface make_vfs() {
     v.seek = [](retro_vfs_file_handle* f, int64_t offset, int whence) -> int64_t {
         int origin = whence == RETRO_VFS_SEEK_POSITION_START ? SEEK_SET :
             whence == RETRO_VFS_SEEK_POSITION_CURRENT ? SEEK_CUR : SEEK_END;
-        return fseeko(f->file, offset, origin) == 0 ? ftello(f->file) : -1;
+        return fseeko(f->file, offset, origin) == 0 ? 0 : -1;
     };
     v.read = [](retro_vfs_file_handle* f, void* data, uint64_t size) -> int64_t {
         size_t n = fread(data, 1, size, f->file);
@@ -54,8 +58,8 @@ retro_vfs_interface make_vfs() {
     v.remove = [](const char* path) { return ::remove(path); };
     v.rename = [](const char* a, const char* b) { return ::rename(a, b); };
     v.truncate = [](retro_vfs_file_handle* f, int64_t length) -> int64_t {
-        if (fflush(f->file) != 0 || ftruncate(fileno(f->file), length) != 0) return -1;
-        return length;
+        if (length < 0 || fflush(f->file) != 0 || ftruncate(fileno(f->file), length) != 0) return -1;
+        return 0;
     };
     v.stat = [](const char* path, int32_t* size) {
         struct stat st{};

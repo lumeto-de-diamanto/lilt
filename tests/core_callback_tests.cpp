@@ -273,6 +273,94 @@ static void mgba_save_tests(Core& core, const fs::path& root) {
     check(fs::file_size(file) == 32768, "mGBA detected-size save was padded on disk");
 }
 
+static void vfs_tests(const fs::path& root) {
+    retro_vfs_interface_info request{3, nullptr};
+    check(Core::environment_cb(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &request) && request.iface,
+          "VFS interface unavailable");
+    auto& vfs = *request.iface;
+    auto open = [&](const fs::path& path, unsigned mode) {
+        return std::unique_ptr<retro_vfs_file_handle, retro_vfs_close_t>(
+            vfs.open(path.c_str(), mode, RETRO_VFS_FILE_ACCESS_HINT_NONE), vfs.close);
+    };
+    auto directory = root / "vfs"; fs::create_directories(directory);
+    auto path = directory / "save.bin";
+    const std::string original{"ab\0cdef", 7};
+    auto file = open(path, RETRO_VFS_FILE_ACCESS_READ_WRITE);
+    check(bool(file) && vfs.size(file.get()) == 0, "new VFS file not empty");
+    check(vfs.write(file.get(), original.data(), original.size()) == int64_t(original.size()) &&
+          vfs.size(file.get()) == int64_t(original.size()) && vfs.tell(file.get()) == int64_t(original.size()),
+          "VFS size did not include unflushed writes or moved the cursor");
+    check(vfs.seek(file.get(), 2, RETRO_VFS_SEEK_POSITION_START) == 0 && vfs.tell(file.get()) == 2 &&
+          vfs.seek(file.get(), 1, RETRO_VFS_SEEK_POSITION_CURRENT) == 0 && vfs.tell(file.get()) == 3,
+          "VFS seek did not return success and position the stream");
+    std::array<char, 16> buffer{};
+    check(vfs.read(file.get(), buffer.data(), 2) == 2 && std::string(buffer.data(), 2) == "cd" &&
+          vfs.size(file.get()) == 7 && vfs.tell(file.get()) == 5, "VFS size disturbed buffered input");
+    check(vfs.seek(file.get(), -2, RETRO_VFS_SEEK_POSITION_END) == 0 && vfs.tell(file.get()) == 5 &&
+          vfs.read(file.get(), buffer.data(), buffer.size()) == 2 && std::string(buffer.data(), 2) == "ef" &&
+          vfs.read(file.get(), buffer.data(), buffer.size()) == 0, "VFS end-relative seek or EOF handling");
+    check(vfs.seek(file.get(), 20, RETRO_VFS_SEEK_POSITION_START) == 0 &&
+          vfs.size(file.get()) == 7 && vfs.tell(file.get()) == 20, "seeking beyond EOF changed file size");
+    check(vfs.seek(file.get(), -1, RETRO_VFS_SEEK_POSITION_START) == -1 &&
+          vfs.seek(file.get(), 0, RETRO_VFS_SEEK_POSITION_START) == 0 &&
+          vfs.read(file.get(), buffer.data(), original.size()) == int64_t(original.size()) &&
+          std::string(buffer.data(), original.size()) == original, "failed seek damaged file data or prevented recovery");
+    check(vfs.close(file.release()) == 0 && test::read(path) == original, "VFS close did not preserve written bytes");
+
+    // Updating an existing file must preserve bytes outside the written range.
+    file = open(path, RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING);
+    check(bool(file) && vfs.size(file.get()) == 7 &&
+          vfs.seek(file.get(), 3, RETRO_VFS_SEEK_POSITION_START) == 0 &&
+          vfs.write(file.get(), "XY", 2) == 2 && vfs.size(file.get()) == 7, "VFS update discarded existing data");
+    auto changed = original; changed.replace(3, 2, "XY");
+    check(vfs.flush(file.get()) == 0 && test::read(path) == changed, "VFS update or flush corrupted preserved bytes");
+    check(vfs.seek(file.get(), 0, RETRO_VFS_SEEK_POSITION_START) == 0 &&
+          vfs.read(file.get(), buffer.data(), 2) == 2, "prepare buffered read before truncate");
+    check(vfs.truncate(file.get(), 3) == 0 && vfs.size(file.get()) == 3 &&
+          vfs.read(file.get(), buffer.data(), buffer.size()) == 1 && buffer[0] == '\0',
+          "VFS truncate retained stale buffered bytes or reported the wrong size/status");
+    check(vfs.truncate(file.get(), 9) == 0 && vfs.size(file.get()) == 9 &&
+          vfs.seek(file.get(), 0, RETRO_VFS_SEEK_POSITION_START) == 0 &&
+          vfs.read(file.get(), buffer.data(), buffer.size()) == 9 &&
+          std::string(buffer.data(), 3) == original.substr(0, 3), "VFS extension lost existing data");
+    // Padding after extension is unspecified; only check the preserved prefix.
+    check(vfs.truncate(file.get(), -1) == -1 && vfs.size(file.get()) == 9 &&
+          vfs.seek(file.get(), 0, RETRO_VFS_SEEK_POSITION_START) == 0 &&
+          vfs.write(file.get(), "Z", 1) == 1 && vfs.flush(file.get()) == 0,
+          "failed VFS truncate damaged the file or prevented further writes");
+    check(vfs.close(file.release()) == 0, "close updated VFS file");
+    auto preserved = test::read(path);
+    file = open(path, RETRO_VFS_FILE_ACCESS_READ);
+    check(bool(file) && vfs.truncate(file.get(), 1) == -1 &&
+          vfs.read(file.get(), buffer.data(), buffer.size()) == int64_t(preserved.size()) &&
+          std::string(buffer.data(), preserved.size()) == preserved,
+          "read-only truncate modified the file or prevented reading");
+    check(vfs.close(file.release()) == 0 && test::read(path) == preserved, "failed truncate changed saved bytes");
+
+    // Truncate pending output too, without requiring the core to flush first.
+    file = open(path, RETRO_VFS_FILE_ACCESS_WRITE);
+    check(bool(file) && vfs.size(file.get()) == 0 && vfs.write(file.get(), original.data(), original.size()) == 7 &&
+          vfs.truncate(file.get(), 4) == 0 && vfs.size(file.get()) == 4 &&
+          vfs.close(file.release()) == 0 && test::read(path) == original.substr(0, 4),
+          "VFS truncate did not account for pending writes");
+
+    for (unsigned mode : {unsigned(RETRO_VFS_FILE_ACCESS_READ), unsigned(RETRO_VFS_FILE_ACCESS_WRITE),
+                          unsigned(RETRO_VFS_FILE_ACCESS_READ_WRITE),
+                          unsigned(RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING)})
+        check(!open(directory, mode), "VFS opened a directory as a file");
+    auto missing = directory / "missing.bin";
+    check(!open(missing, RETRO_VFS_FILE_ACCESS_READ) &&
+          !open(missing, RETRO_VFS_FILE_ACCESS_READ_WRITE | RETRO_VFS_FILE_ACCESS_UPDATE_EXISTING) &&
+          !fs::exists(missing), "VFS created a file for a non-creating open mode");
+    int32_t size = 0;
+    check((vfs.stat(path.c_str(), &size) & RETRO_VFS_STAT_IS_VALID) && size == 4, "VFS stat did not reflect the saved file");
+    auto renamed = directory / "renamed.bin";
+    check(vfs.rename(path.c_str(), renamed.c_str()) == 0 && !fs::exists(path) &&
+          test::read(renamed) == original.substr(0, 4) && vfs.remove(renamed.c_str()) == 0 &&
+          vfs.stat(renamed.c_str(), nullptr) == 0, "VFS rename/remove did not preserve and then remove the file");
+    std::cout << "PASS: VFS sizes, seek/truncate status, buffered IO, preservation, failures and directory rejection\n";
+}
+
 static void null_argument_tests(Core& core, const fs::path& fixture, const fs::path& root) {
     for (unsigned command : {RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE,
                              RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE})
@@ -543,6 +631,7 @@ int main(int argc, char** argv) {
         std::cout << "PASS: mGBA SRAM/EEPROM restore sizes, erased padding and scoped mismatch protection\n";
         audio_av_tests(core, argv[1], temporary.path);
         null_argument_tests(core, argv[1], temporary.path);
+        vfs_tests(temporary.path);
         option_api_tests(core, argv[1], game);
         option_reregistration_tests(core, argv[1], game);
         if (argc == 4) {
