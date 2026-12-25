@@ -512,6 +512,58 @@ static void lightbar_startup_test(Settings& settings, Video& video, Input& input
     for (auto id : ids) { input.removed(id); SDL_DetachVirtualJoystick(id); }
 }
 
+static void teardown_rumble() {
+    retro_rumble_interface rumble{};
+    check(Core::environment_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &rumble) &&
+          rumble.set_rumble_state &&
+          rumble.set_rumble_state(0, RETRO_RUMBLE_STRONG, 12000) &&
+          rumble.set_rumble_state(0, RETRO_RUMBLE_WEAK, 6000), "teardown rumble request failed");
+}
+
+static void rumble_teardown_test(Settings& settings, Video& video, Input& input, const fs::path& fixture) {
+    struct Motors { Uint16 strong = 0, weak = 0; bool activated = false; } motors;
+    SDL_VirtualJoystickDesc desc{}; SDL_INIT_INTERFACE(&desc);
+    desc.type = SDL_JOYSTICK_TYPE_GAMEPAD; desc.name = "Lilt teardown rumble test pad";
+    desc.nbuttons = SDL_GAMEPAD_BUTTON_COUNT; desc.naxes = SDL_GAMEPAD_AXIS_COUNT;
+    desc.button_mask = (1u << SDL_GAMEPAD_BUTTON_COUNT) - 1;
+    desc.axis_mask = (1u << SDL_GAMEPAD_AXIS_COUNT) - 1;
+    desc.userdata = &motors;
+    desc.Rumble = [](void* data, Uint16 strong, Uint16 weak) {
+        auto& motors = *static_cast<Motors*>(data);
+        motors.strong = strong; motors.weak = weak;
+        motors.activated |= strong || weak;
+        return true;
+    };
+    auto id = SDL_AttachVirtualJoystick(&desc); check(id, "attach teardown rumble pad");
+    SDL_UpdateGamepads(); input.added(id);
+    unsigned slot = 0;
+    while (slot < input.pads.size() && (!input.pads[slot] || SDL_GetGamepadID(input.pads[slot]) != id)) ++slot;
+    check(slot < input.pads.size(), "open teardown rumble pad"); input.swap_players(slot, 0);
+    auto game = settings.root / "rumble-teardown.8888"; std::ofstream(game) << "fixture";
+    {
+        Core core(settings, video, input);
+        for (bool during_deinit : {false, true}) {
+            core.load(fixture, game); core.run();
+            motors.activated = false;
+            // Simulate a core submitting a late output from either teardown entry.
+            static decltype(core.retro_unload_game) unload;
+            static decltype(core.retro_deinit) deinit;
+            unload = core.retro_unload_game; deinit = core.retro_deinit;
+            if (during_deinit) core.retro_deinit = [] { deinit(); teardown_rumble(); };
+            else core.retro_unload_game = [] { unload(); teardown_rumble(); };
+            core.unload();
+            check(motors.activated && !motors.strong && !motors.weak,
+                  "teardown callback left a controller motor active");
+            input.snapshot();
+            check(!motors.strong && !motors.weak, "stopped core's rumble was replayed");
+            core.load(fixture, game); core.run();
+            check(!motors.strong && !motors.weak, "next game inherited teardown rumble");
+            core.unload();
+        }
+    }
+    input.removed(id); SDL_DetachVirtualJoystick(id);
+}
+
 static void binding_runtime_test(Settings& settings, Video& video, Input& input, const fs::path& fixture) {
     auto old_core = settings.core_bindings, old_keys = settings.keyboard_bindings, old_profiles = settings.profiles;
     auto core_id = lower(fixture.filename().string());
@@ -599,6 +651,7 @@ int main(int argc, char** argv) {
         video.stop_hardware();
         controller_test(settings, video, input, argv[1]);
         lightbar_startup_test(settings, video, input, argv[1]);
+        rumble_teardown_test(settings, video, input, argv[1]);
         binding_runtime_test(settings, video, input, argv[1]);
         geometry_callback_test(settings, video, input, argv[1]);
         for (bool cached : {true, false}) hardware_resize_test(settings, video, input, argv[1], cached);

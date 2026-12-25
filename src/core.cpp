@@ -257,6 +257,8 @@ void Core::unload() {
     if (video.hardware && video.framebuffer && video.hw.context_destroy) video.hw.context_destroy();
     if (loaded) { retro_unload_game(); loaded = false; }
     if (initialized) { retro_deinit(); initialized = false; }
+    // Teardown callbacks can submit motor updates after the initial stop.
+    input.stop_rumble();
     input.keyboard = {};
     video.end_core();
     video.stop_hardware();
