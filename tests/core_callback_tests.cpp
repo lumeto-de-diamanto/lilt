@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 
 static void check(bool ok, const char* message) {
@@ -272,6 +273,50 @@ static void mgba_save_tests(Core& core, const fs::path& root) {
     check(fs::file_size(file) == 32768, "mGBA detected-size save was padded on disk");
 }
 
+static void null_argument_tests(Core& core, const fs::path& fixture, const fs::path& root) {
+    for (unsigned command : {RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE,
+                             RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE})
+        check(Core::environment_cb(command, nullptr), "unregistering an absent disk interface failed");
+    check(!Core::environment_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, nullptr),
+          "NULL hardware request was not rejected");
+    check(Core::environment_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, nullptr),
+          "NULL AV-enable support probe failed");
+
+    retro_vfs_interface_info request{3, nullptr};
+    check(Core::environment_cb(RETRO_ENVIRONMENT_GET_VFS_INTERFACE, &request) && request.iface,
+          "VFS interface unavailable");
+    auto& vfs = *request.iface;
+    check(vfs.close(nullptr) == -1, "closing a NULL VFS handle did not report failure");
+    auto path = root / "null-close.bin";
+    std::unique_ptr<retro_vfs_file_handle, retro_vfs_close_t> file(
+        vfs.open(path.c_str(), RETRO_VFS_FILE_ACCESS_WRITE, RETRO_VFS_FILE_ACCESS_HINT_NONE), vfs.close);
+    check(bool(file), "open private VFS file");
+    check(vfs.close(nullptr) == -1 && vfs.write(file.get(), "fixture", 7) == 7,
+          "NULL close disrupted a live VFS file");
+    check(vfs.close(file.release()) == 0 && vfs.close(nullptr) == -1 && test::read(path) == "fixture",
+          "VFS did not recover after a NULL close");
+
+    for (const char* name : {"null-arguments.8888", "null-arguments.hw"}) {
+        auto game = root / name; test::write(game, "fixture");
+        core.load(fixture, game); core.run();
+        auto frames = core.frames, video_frames = core.video_frames, submitted = core.audio.submitted;
+        bool hardware = core.video.hardware;
+        int before = 0, after = 0;
+        check(Core::environment_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &before), "get AV-enable flags");
+        check(!Core::environment_cb(RETRO_ENVIRONMENT_SET_HW_RENDER, nullptr) &&
+              Core::environment_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, nullptr) &&
+              Core::environment_cb(RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE, &after) && after == before,
+              "NULL requests changed a running core's AV configuration");
+        core.run();
+        check(core.frames == frames + 1 && core.video_frames > video_frames && core.audio.submitted > submitted &&
+              core.video.hardware == hardware && core.callback_error.empty(),
+              "NULL requests interrupted software/hardware emulation");
+        core.unload();
+    }
+    check(core.callback_error.empty(), "expected NULL handling left a fatal callback error");
+    std::cout << "PASS: NULL disk unregister, hardware rejection, AV support probes and VFS close recovery\n";
+}
+
 static void option_api_tests(Core& core, const fs::path& fixture, const fs::path& game) {
     core.load(fixture, game);
     for (unsigned version = 0; version < 5; ++version) {
@@ -497,6 +542,7 @@ int main(int argc, char** argv) {
         core.unload();
         std::cout << "PASS: mGBA SRAM/EEPROM restore sizes, erased padding and scoped mismatch protection\n";
         audio_av_tests(core, argv[1], temporary.path);
+        null_argument_tests(core, argv[1], temporary.path);
         option_api_tests(core, argv[1], game);
         option_reregistration_tests(core, argv[1], game);
         if (argc == 4) {

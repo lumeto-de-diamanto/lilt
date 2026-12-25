@@ -28,7 +28,10 @@ retro_vfs_interface make_vfs() {
         try { return new retro_vfs_file_handle{file, p}; }
         catch (...) { fclose(file); return nullptr; }
     };
-    v.close = [](retro_vfs_file_handle* f) { int r = fclose(f->file); delete f; return r; };
+    v.close = [](retro_vfs_file_handle* f) {
+        if (!f) return -1;
+        int r = fclose(f->file); delete f; return r;
+    };
     v.size = [](retro_vfs_file_handle* f) -> int64_t {
         struct stat st{};
         return fstat(fileno(f->file), &st) == 0 ? st.st_size : -1;
@@ -736,12 +739,13 @@ bool Core::environment(unsigned cmd, void* data) {
             return true;
         }
         case RETRO_ENVIRONMENT_SET_HW_RENDER:
-            return video.request_hardware(*static_cast<retro_hw_render_callback*>(data));
+            return data && video.request_hardware(*static_cast<retro_hw_render_callback*>(data));
         case RETRO_ENVIRONMENT_GET_PREFERRED_HW_RENDER:
             *static_cast<retro_hw_context_type*>(data) = RETRO_HW_CONTEXT_OPENGL_CORE; return true;
         case RETRO_ENVIRONMENT_SET_HW_SHARED_CONTEXT: return true;
         case RETRO_ENVIRONMENT_GET_AUDIO_VIDEO_ENABLE:
-            *static_cast<int*>(data) = 3; return true;
+            if (data) *static_cast<int*>(data) = 3;
+            return true;
         case RETRO_ENVIRONMENT_GET_FASTFORWARDING:
             *static_cast<bool*>(data) = false; return true;
         case RETRO_ENVIRONMENT_SET_FRAME_TIME_CALLBACK:
@@ -776,7 +780,9 @@ bool Core::environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_SET_MESSAGE_EXT:
             std::cerr << "Core message: " << static_cast<retro_message_ext*>(data)->msg << '\n'; return true;
         case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: {
+            disk = {};
             auto d = static_cast<retro_disk_control_callback*>(data);
+            if (!d) return true;
             disk.set_eject_state = d->set_eject_state; disk.get_eject_state = d->get_eject_state;
             disk.get_image_index = d->get_image_index; disk.set_image_index = d->set_image_index;
             disk.get_num_images = d->get_num_images; disk.replace_image_index = d->replace_image_index;
@@ -785,7 +791,8 @@ bool Core::environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_DISK_CONTROL_INTERFACE_VERSION:
             *static_cast<unsigned*>(data) = 1; return true;
         case RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE:
-            disk = *static_cast<retro_disk_control_ext_callback*>(data); return true;
+            disk = data ? *static_cast<retro_disk_control_ext_callback*>(data) :
+                retro_disk_control_ext_callback{}; return true;
         case RETRO_ENVIRONMENT_SET_SUPPORT_NO_GAME: return true;
         case RETRO_ENVIRONMENT_SET_SERIALIZATION_QUIRKS: return true;
         case RETRO_ENVIRONMENT_SET_PERFORMANCE_LEVEL: return true;

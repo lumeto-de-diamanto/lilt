@@ -473,6 +473,39 @@ static void directory_override_tests(MenuHarness& h, const fs::path& root) {
     h.main();
 }
 
+static void disk_unregister_tests(MenuHarness& h, const fs::path& fixture, const fs::path& game) {
+    h.core.load(fixture, game);
+    auto extended = h.core.disk;
+    // Complete both public interfaces from the fixture's working disc callbacks.
+    extended.replace_image_index = [](unsigned, const retro_game_info*) { return false; };
+    extended.add_image_index = [] { return false; };
+    retro_disk_control_callback legacy{
+        extended.set_eject_state, extended.get_eject_state, extended.get_image_index, extended.set_image_index,
+        extended.get_num_images, extended.replace_image_index, extended.add_image_index};
+    unsigned next_disc = 1;
+    for (unsigned registration : {RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE,
+                                  RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE}) {
+        for (unsigned removal : {RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE,
+                                 RETRO_ENVIRONMENT_SET_DISK_CONTROL_EXT_INTERFACE}) {
+            void* interface = registration == RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE ?
+                static_cast<void*>(&legacy) : static_cast<void*>(&extended);
+            require(Core::environment_cb(registration, interface), "register disc interface");
+            h.system(); require(h.has("disc"), "registered disc control unavailable");
+            h.choose("disc"); h.choice(next_disc); h.core.run();
+            auto* ram = static_cast<unsigned char*>(h.core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+            require(ram[12] == next_disc && !ram[13], "registered interface could not switch discs");
+            require(Core::environment_cb(removal, nullptr) && Core::environment_cb(removal, nullptr),
+                    "disc unregister was not idempotent");
+            h.system(); require(!h.has("disc"), "unregistered disc interface remained usable in the menu");
+            h.core.run();
+            require(ram[12] == next_disc && !ram[13] && h.core.callback_error.empty(),
+                    "unregister changed the inserted disc or stopped the core");
+            next_disc ^= 1;
+        }
+    }
+    h.menu.stop_game(); h.frame();
+}
+
 static void dynamic_option_tests(MenuHarness& h, const fs::path& fixture, const fs::path& game) {
     h.core.load(fixture, game);
     require(Core::environment_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, nullptr), "clear fixture options");
@@ -569,6 +602,7 @@ int main(int argc, char** argv) {
         require(!core.loaded && settings.active_game.empty(), "stop retained a loaded game/profile");
         other_system_tests(h, fixture, game);
         dynamic_option_tests(h, fixture, game);
+        disk_unregister_tests(h, fixture, game);
         directory_override_tests(h, root);
         h.main(); h.choose("settings"); h.choose("directories");
         auto replacement = root / "replacement"; fs::create_directories(replacement);
