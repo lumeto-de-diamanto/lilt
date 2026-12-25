@@ -29,6 +29,83 @@ def ppm_pixel(path):
                          (width * 2 // 3, height * 2 // 3)]]
 
 
+def directory_recovery_tests(build, root, env):
+    home = root / "directory-home"
+    home.mkdir()
+    defaults = home / ".local/share/lilt"
+    isolated = dict(env, HOME=str(home), XDG_DATA_HOME=str(home / ".local/share"))
+    report = root / "directory-report.json"
+
+    def launch(data=None, environment=isolated):
+        command = [str(build / "lilt"), "--ui-frames", "3", "--hidden", "--report", str(report)]
+        if data is not None:
+            command += ["--data-dir", str(data)]
+        result = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)
+        assert result.returncode == 0, result.stdout + result.stderr
+        return json.loads(report.read_text()), result.stderr
+
+    stats, log = launch()
+    assert not stats["menu"]["directory_warnings"] and not stats["menu"]["notification_details"]
+    assert "directory was unavailable" not in log
+    assert all((defaults / folder).is_dir() for folder in ["cores", "system", "saves"])
+    # Block all configured paths without touching actual user directories.
+    blocker = root / "directory-blocker"
+    blocker.write_text("keep")
+    anchor = root / "directory-anchor"
+    anchor.mkdir()
+    anchor_settings = anchor / "settings.json"
+    anchor_settings.write_text('{"fps":true}')
+    redirect = anchor / "data-location.json"
+    redirect.write_text(json.dumps({"directory": str(blocker / "data")}))
+    config_path = defaults / "settings.json"
+    config = json.loads(config_path.read_text())
+    original_paths = dict(cores=str(blocker / "cores"), system=str(blocker / "system"),
+                          saves=str(blocker / "saves"), game_directory=str(root / "missing-games"))
+    config.update(original_paths)
+    config["browse"] = str(root)  # Games must use HOME, not the last-browsed folder.
+    config_path.write_text(json.dumps(config))
+    before_redirect, before_settings = redirect.read_bytes(), anchor_settings.read_bytes()
+    stats, log = launch(anchor)
+    warnings = stats["menu"]["directory_warnings"]
+    assert set(warnings) == {"data", "system", "saves", "games", "cores"}
+    assert all(message in log for message in warnings.values())
+    notices = stats["menu"]["notification_details"]
+    assert all(any(n["text"] == message and n["error"] for n in notices) for message in warnings.values())
+    assert all("Make sure the directory settings are correct." in warnings[key]
+               for key in ["data", "system", "saves"])
+    saved = json.loads(config_path.read_text())
+    assert all(saved[key] == value for key, value in original_paths.items())
+    assert saved["browse"] == str(home)
+    assert redirect.read_bytes() == before_redirect and anchor_settings.read_bytes() == before_settings
+    assert blocker.read_text() == "keep" and not (root / "missing-games").exists()
+
+    # A missing configured Data path is recreated before trying any fallback.
+    recreated = root / "recreated-directory"
+    redirect.write_text(json.dumps({"directory": str(recreated)}))
+    stats, _ = launch(anchor)
+    assert set(stats["menu"]["directory_warnings"]) == {"data"}
+    assert (recreated / "settings.json").is_file()
+    stats, _ = launch(anchor)
+    assert not stats["menu"]["directory_warnings"], "recreated directory warned again"
+
+    # A default that does not exist is created; an uncreatable default uses HOME.
+    redirect.write_bytes(before_redirect)
+    other_home = root / "empty-fallback-home"
+    other_home.mkdir()
+    other_env = dict(isolated, HOME=str(other_home))
+    launch(anchor, other_env)
+    assert (other_home / ".local/share/lilt/settings.json").is_file()
+    last_home = root / "last-resort-home"
+    last_home.mkdir()
+    (last_home / ".local").write_text("keep")
+    stats, _ = launch(anchor, dict(isolated, HOME=str(last_home)))
+    assert (last_home / "settings.json").is_file()
+    assert {"data", "system", "saves", "cores"} <= set(stats["menu"]["directory_warnings"])
+    assert not (last_home / "cores").exists()
+    assert redirect.read_bytes() == before_redirect
+    print("PASS: quiet first launch, five directory warnings, creation/fallback order and configured-path preservation")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--build", type=Path, default=Path("build"))
@@ -138,6 +215,7 @@ def main():
                         "--ui-frames", "3", "--hidden", "--screenshot", str(menu)],
                        env=env, check=True, timeout=30)
         assert len(set(ppm_pixel(menu))) > 1, "menu did not render"
+        directory_recovery_tests(build, root, env)
         # Old saved percentages must survive a change to the offered presets.
         old_speed = root / "old-sensitivity"
         old_speed.mkdir()
@@ -168,11 +246,11 @@ def main():
         games.rename(root / "unmounted-games")
         subprocess.run(menu_command, env=env, check=True, timeout=30)
         settings = json.loads(settings_path.read_text())
-        assert settings["game_directory"] == str(games) and settings["browse"] == str(root)
-        before = settings_path.read_bytes()
-        failed = subprocess.run(menu_command + ["--games-dir", str(root / "missing")],
-                                env=env, capture_output=True, timeout=30)
-        assert failed.returncode != 0 and settings_path.read_bytes() == before
+        assert settings["game_directory"] == str(games) and settings["browse"] == str(Path.home())
+        subprocess.run(menu_command + ["--games-dir", str(root / "missing")],
+                       env=env, check=True, timeout=30)
+        settings = json.loads(settings_path.read_text())
+        assert settings["game_directory"] == str(root / "missing") and settings["browse"] == str(Path.home())
         subprocess.run([str(build / "core_callback_tests"), str(build / "test_libretro.so")],
                        env=env, check=True, timeout=30)
         subprocess.run([str(build / "runtime_tests"), str(build / "test_libretro.so")],

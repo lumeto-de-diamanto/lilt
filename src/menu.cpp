@@ -9,7 +9,6 @@
 #include <cctype>
 #include <cmath>
 #include <iostream>
-#include <tuple>
 
 namespace {
 constexpr ImU32 ink = IM_COL32(229, 240, 244, 255), muted = IM_COL32(147, 173, 185, 255),
@@ -48,10 +47,8 @@ double Menu::now() { return SDL_GetTicksNS() / 1e9; }
 Menu::Menu(Settings& s, Video& v, Input& i, Core& c)
     : settings(s), video(v), input(i), core(c), last_game_browser(s.browser_start()),
       applied_display(s.display), applied_fullscreen(bool(SDL_GetWindowFlags(v.window) & SDL_WINDOW_FULLSCREEN)) {
-    std::error_code error;
     input.set_rumble_enabled(s.rumble);
-    if (!s.game_directory.empty() && !fs::is_directory(s.game_directory, error))
-        notify("Game directory is unavailable.", true);
+    for (const auto& [key, warning] : s.directory_warnings) notify(warning, true);
     rebuild();
     check_batteries();
 }
@@ -562,13 +559,14 @@ void Menu::rebuild() {
         }
         case Page::Directories: {
             title = "Directories";
-            for (const auto& [key, label, path] : std::vector<std::tuple<std::string, std::string, fs::path>>{
-                {"cores", "Cores", settings.cores}, {"games", "Games", settings.browser_start()},
-                {"data", "Data", settings.next_data.empty() ? settings.root : settings.next_data},
-                {"system", "Firmware", settings.system}, {"saves", "Saves", settings.saves}}) {
-                Row row; row.id = key; row.label = label; row.value = path.string();
+            for (const auto& [key, label] : std::vector<std::pair<std::string, std::string>>{
+                {"cores", "Cores"}, {"games", "Games"}, {"data", "Data"},
+                {"system", "Firmware"}, {"saves", "Saves"}}) {
+                Row row; row.id = key; row.label = label; row.value = settings.directory(key).string();
                 row.description = core.loaded ? "Stop the game before changing directories." :
                     key == "data" ? "Choose the data directory for the next launch." : "Choose a directory without moving existing files.";
+                if (auto warning = settings.directory_warnings.find(key); warning != settings.directory_warnings.end())
+                    row.description += " " + warning->second;
                 row.enabled = !core.loaded;
                 row.action = [this, key] { choose_directory(key); };
                 rows.push_back(std::move(row));
@@ -594,11 +592,7 @@ void Menu::rebuild() {
                     Settings previous = settings;
                     try {
                         const auto& key = location.directory_key;
-                        if (key == "cores") settings.cores = directory;
-                        else if (key == "games") settings.game_directory = directory;
-                        else if (key == "system") settings.system = directory;
-                        else if (key == "saves") settings.saves = directory;
-                        else settings.next_data = directory;
+                        settings.set_directory(key, directory);
                         settings.write();
                     } catch (...) { settings = previous; throw; }
                     back();
@@ -1280,5 +1274,6 @@ Json Menu::diagnostics() const {
              {"dropdown_players", choice_players},
              {"dropdown_bounds", dropdown ? Json{{"x", dropdown->bounds.x}, {"y", dropdown->bounds.y},
                  {"width", dropdown->bounds.z}, {"height", dropdown->bounds.w}} : Json()},
-            {"notifications", notifications.size()}, {"notification_remaining", lifetimes}, {"notification_details", notices}};
+             {"directory_warnings", settings.directory_warnings},
+             {"notifications", notifications.size()}, {"notification_remaining", lifetimes}, {"notification_details", notices}};
 }

@@ -38,6 +38,51 @@ static fs::path home() {
     throw std::runtime_error("HOME is not set; use --data-dir.");
 }
 
+static fs::path expanded_directory(const fs::path& directory) {
+    if (directory.empty()) return {};
+    auto text = directory.string();
+    auto expanded = text == "~" ? home() :
+        text.starts_with("~/") ? home() / text.substr(2) : directory;
+    return fs::absolute(expanded).lexically_normal();
+}
+
+static bool available_directory(const fs::path& path, bool writable = false) {
+    std::error_code error;
+    return fs::is_directory(path, error) &&
+        faccessat(AT_FDCWD, path.c_str(), R_OK | X_OK | (writable ? W_OK : 0), AT_EACCESS) == 0;
+}
+
+fs::path Settings::resolve_directory(const std::string& key, const fs::path& path, bool create, bool warn_missing) {
+    auto requested = expanded_directory(path);
+    auto fallback = home();
+    if (create) {
+        fallback /= ".local/share/lilt";
+        if (key != "data") fallback /= key;
+    }
+    bool available = available_directory(requested, create);
+    auto ensure = [&](const fs::path& candidate) {
+        if (available_directory(candidate, create)) return true;
+        std::error_code error;
+        if (create && !candidate.empty()) fs::create_directories(candidate, error);
+        return available_directory(candidate, create);
+    };
+    fs::path active = requested;
+    if (!available && !ensure(requested)) {
+        active = ensure(fallback) ? fallback : home();
+        directory_fallbacks[key] = path;
+    } else directory_fallbacks.erase(key);
+    directory_warnings.erase(key);
+    if (!available && (warn_missing || active != requested)) {
+        auto label = key == "system" ? "Firmware" : key == "data" ? "Data" :
+            key == "saves" ? "Saves" : key == "cores" ? "Cores" : "Games";
+        auto message = std::string(label) + " directory was unavailable: " + path.string() + ". ";
+        message += active == requested ? "Created the directory." : "Using " + active.string() + " instead.";
+        if (create) message += " Make sure the directory settings are correct.";
+        directory_warnings[key] = std::move(message);
+    }
+    return active;
+}
+
 Settings::Settings(fs::path data) {
     if (data.empty()) {
         const char* xdg = std::getenv("XDG_DATA_HOME");
@@ -45,19 +90,25 @@ Settings::Settings(fs::path data) {
     } else root = fs::absolute(data);
     root = root.lexically_normal();
     location_file = root / "data-location.json";
-    if (fs::is_regular_file(location_file)) {
+    bool redirected = false;
+    std::error_code error;
+    if (fs::is_regular_file(location_file, error)) {
         Json location; std::ifstream(location_file) >> location;
         auto target = location.value("directory", "");
-        if (!target.empty()) root = checked_directory(target);
+        if (!target.empty()) { root = target; redirected = true; }
     }
+    // A new installation is not an error. A lost redirect target is.
+    root = resolve_directory("data", root, true, redirected);
     config = root / "settings.json";
     cores = root / "cores";
-    system = root / "system";
-    saves = root / "saves";
+    auto defaults = directory_fallbacks.contains("data") ? home() / ".local/share/lilt" : root;
+    system = defaults / "system";
+    saves = defaults / "saves";
     options["dolphin_osd_enabled"] = "disabled";
     auto games = root / "cores";
     browse = fs::is_directory(games) ? games : home();
-    if (fs::exists(config)) {
+    bool configured = fs::exists(config);
+    if (configured) {
         std::ifstream in(config);
         Json j;
         in >> j;
@@ -103,11 +154,18 @@ Settings::Settings(fs::path data) {
         if (!keyboard_bindings.is_object() || !core_bindings.is_object())
             throw std::runtime_error("Invalid input bindings.");
     }
-    for (const auto& p : {root, system, saves}) fs::create_directories(p);
+    // The empty default core folder is also normal on a fresh installation.
+    if (!configured && !directory_fallbacks.contains("data") && cores == root / "cores")
+        fs::create_directories(cores, error);
+    cores = resolve_directory("cores", cores, false);
+    system = resolve_directory("system", system, true, configured);
+    saves = resolve_directory("saves", saves, true, configured);
+    if (!game_directory.empty()) resolve_directory("games", game_directory, false);
+    else if (!available_directory(browse)) resolve_directory("games", browse, false);
 }
 
 void Settings::write() const {
-    Json j{{"cores", cores.string()}, {"browse", browse.string()}, {"game_directory", game_directory.string()}, {"display", display},
+    Json j{{"cores", directory("cores").string()}, {"browse", browse.string()}, {"game_directory", game_directory.string()}, {"display", display},
             {"rumble", rumble},
             {"ds_motion_pointer", ds_motion_pointer},
             {"ds_gyro_sensitivity_x", ds_gyro_sensitivity[0]},
@@ -115,7 +173,7 @@ void Settings::write() const {
             {"pause_on_controller_disconnect", pause_on_controller_disconnect},
            {"fullscreen", fullscreen}, {"fps", fps}, {"multitap", multitap}, {"nes_multitap", nes_multitap},
             {"linear", linear}, {"ps1_analog", ps1_analog}, {"options", options},
-            {"system", system.string()}, {"saves", saves.string()}, {"profiles", profiles},
+            {"system", directory("system").string()}, {"saves", directory("saves").string()}, {"profiles", profiles},
              {"preferred_cores", preferred_cores}, {"keyboard_bindings", keyboard_bindings}, {"core_bindings", core_bindings}};
     auto data = j.dump(2) + "\n";
     atomic_write(config, data.data(), data.size());
@@ -125,28 +183,47 @@ void Settings::write() const {
     }
 }
 
+fs::path Settings::directory(const std::string& key) const {
+    if (key == "data" && !next_data.empty()) return next_data;
+    if (auto found = directory_fallbacks.find(key); found != directory_fallbacks.end()) return found->second;
+    if (key == "data") return root;
+    if (key == "cores") return cores;
+    if (key == "system") return system;
+    if (key == "saves") return saves;
+    if (key == "games") return game_directory.empty() ? browser_start() : game_directory;
+    throw std::runtime_error("Unknown directory setting: " + key);
+}
+
+void Settings::set_directory(const std::string& key, const fs::path& path) {
+    auto checked = checked_directory(path);
+    if (key == "data") next_data = checked;
+    else if (key == "cores") cores = checked;
+    else if (key == "system") system = checked;
+    else if (key == "saves") saves = checked;
+    else if (key == "games") game_directory = checked;
+    else throw std::runtime_error("Unknown directory setting: " + key);
+    directory_fallbacks.erase(key);
+    directory_warnings.erase(key);
+}
+
 fs::path Settings::browser_start() const {
-    std::error_code error;
-    if (!game_directory.empty() && fs::is_directory(game_directory, error)) return game_directory;
-    error.clear();
-    if (fs::is_directory(browse, error)) return browse;
+    if (!game_directory.empty()) return available_directory(game_directory) ? game_directory : home();
+    if (available_directory(browse)) return browse;
     return home();
 }
 
 void Settings::set_game_directory(const fs::path& directory) {
-    if (directory.empty()) { game_directory.clear(); return; }
-    game_directory = checked_directory(directory);
+    if (directory.empty()) {
+        game_directory.clear(); directory_fallbacks.erase("games"); directory_warnings.erase("games"); return;
+    }
+    game_directory = expanded_directory(directory);
+    resolve_directory("games", game_directory, false);
 }
 
 fs::path Settings::checked_directory(const fs::path& directory) {
     if (directory.empty()) throw std::runtime_error("Directory is empty.");
-    fs::path expanded = directory;
-    auto text = directory.string();
-    if (text == "~") expanded = home();
-    else if (text.starts_with("~/")) expanded = home() / text.substr(2);
-    auto candidate = fs::absolute(expanded).lexically_normal();
-    std::error_code error;
-    if (!fs::is_directory(candidate, error))
+    auto candidate = expanded_directory(directory);
+    if (!available_directory(candidate))
         throw std::runtime_error("Directory is unavailable: " + candidate.string());
     return candidate;
 }

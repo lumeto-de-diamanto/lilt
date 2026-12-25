@@ -2072,6 +2072,33 @@ int main(int argc, char** argv) {
             check(!input.motion_pad && !input.motion_active, "stop retained motion state");
         }
         input.removed(id); SDL_DetachVirtualJoystick(id);
+        {
+            auto data = root / "directory-recovery";
+            auto missing = root / "unavailable-cores";
+            Settings initial(data); initial.cores = missing; initial.write();
+            Settings recovered(data);
+            Menu recovery(recovered, video, input, core);
+            Harness r{recovered, video, core, recovery};
+            r.frame();
+            auto notices = r.state()["notification_details"];
+            check(notices.size() == 1 && notices[0]["error"] == true &&
+                  notices[0]["text"] == recovered.directory_warnings.at("cores"),
+                  "directory fallback warning was not shown");
+            r.choose("settings"); r.choose("directories");
+            auto state = r.state();
+            auto found = std::find(state["ids"].begin(), state["ids"].end(), Json("cores"));
+            check(found != state["ids"].end() &&
+                  state["values"][size_t(found - state["ids"].begin())] == missing.string(),
+                  "directory page hid the configured path behind its runtime fallback");
+            r.choose("cores");
+            r.choose("select-directory"); // The picker starts at the active HOME fallback.
+            check(recovered.cores == fs::path(std::getenv("HOME")) &&
+                  !recovered.directory_fallbacks.contains("cores") && !recovered.directory_warnings.contains("cores"),
+                  "directory picker did not clear the old fallback preference");
+            Settings saved(data);
+            check(saved.cores == recovered.cores && saved.directory_warnings.empty(),
+                  "directory picker replacement did not survive restart");
+        }
         std::cout << "PASS: menu centering/translucency, player badges, larger unboxed descriptions, navigation, dropdowns, profiles, discs, directories and notifications\n";
         return 0;
     } catch (const std::exception& e) {

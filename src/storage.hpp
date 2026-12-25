@@ -20,6 +20,9 @@ inline constexpr std::array<const char*, 2> ds_gyro_sensitivity_keys{
 
 struct Settings {
     fs::path root, config, cores, system, saves, browse, game_directory, location_file, next_data;
+    // Runtime fallbacks must not replace the user's configured paths on disk.
+    std::map<std::string, fs::path> directory_fallbacks;
+    std::map<std::string, std::string> directory_warnings;
     std::string display;
     bool fullscreen = true, fps = false, multitap = false, linear = false;
     bool pause_on_controller_disconnect = true;
@@ -35,6 +38,9 @@ struct Settings {
     std::string active_game;
     explicit Settings(fs::path data = {});
     void write() const;
+    fs::path directory(const std::string& key) const;
+    void set_directory(const std::string& key, const fs::path& path);
+    fs::path resolve_directory(const std::string& key, const fs::path& path, bool create, bool warn_missing = true);
     fs::path browser_start() const;
     void set_game_directory(const fs::path& directory);
     static fs::path checked_directory(const fs::path& directory);

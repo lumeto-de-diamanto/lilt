@@ -108,8 +108,10 @@ int main(int argc, char** argv) {
         auto args = arguments(argc, argv);
         Settings settings(args.data);
         if (args.windowed) settings.fullscreen = false;
-        if (!args.system.empty()) settings.system = fs::absolute(args.system);
+        if (!args.system.empty())
+            settings.system = settings.resolve_directory("system", fs::absolute(args.system), true);
         if (!args.games.empty()) settings.set_game_directory(args.games);
+        for (const auto& [key, warning] : settings.directory_warnings) std::cerr << warning << '\n';
         for (const auto& [key, value] : args.options) settings.options[key] = value;
         if (!args.import.empty()) {
             auto r = import_retroarch(settings, args.import);

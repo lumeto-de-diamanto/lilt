@@ -10,12 +10,145 @@
 
 static void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 
+static void directory_tests(const fs::path& root) {
+    struct EnvironmentGuard {
+        bool had_home = std::getenv("HOME"), had_xdg = std::getenv("XDG_DATA_HOME");
+        std::string old_home = had_home ? std::getenv("HOME") : "";
+        std::string old_xdg = had_xdg ? std::getenv("XDG_DATA_HOME") : "";
+        ~EnvironmentGuard() {
+            if (had_home) setenv("HOME", old_home.c_str(), 1); else unsetenv("HOME");
+            if (had_xdg) setenv("XDG_DATA_HOME", old_xdg.c_str(), 1); else unsetenv("XDG_DATA_HOME");
+        }
+    } environment;
+    auto home = root / "home", defaults = home / ".local/share/lilt";
+    fs::create_directories(home);
+    setenv("HOME", home.c_str(), 1); unsetenv("XDG_DATA_HOME");
+    auto read = [](const fs::path& file) {
+        std::ifstream in(file, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), {});
+    };
+    auto json_write = [](const fs::path& file, const Json& value) {
+        auto text = value.dump();
+        atomic_write(file, text.data(), text.size());
+    };
+    // A truly blank HOME must not produce missing-directory errors.
+    Settings fresh;
+    check(fresh.root == defaults && fresh.directory_warnings.empty() &&
+          fs::is_directory(fresh.cores) && fs::is_directory(fresh.system) && fs::is_directory(fresh.saves),
+          "blank installation did not initialize quietly");
+    fresh.write();
+    check(Settings().directory_warnings.empty(), "second launch warned about fresh defaults");
+    auto explicit_root = root / "new-explicit-data";
+    check(Settings(explicit_root).directory_warnings.empty(), "fresh explicit data root warned");
+    auto xdg = root / "xdg";
+    setenv("XDG_DATA_HOME", xdg.c_str(), 1);
+    Settings xdg_settings;
+    check(xdg_settings.root == xdg / "lilt" && xdg_settings.directory_warnings.empty(),
+          "initial XDG data location changed");
+    unsetenv("XDG_DATA_HOME");
+
+    auto anchor = root / "anchor", requested = root / "recreated-data";
+    fs::create_directories(anchor);
+    json_write(anchor / "data-location.json", Json{{"directory", requested.string()}});
+    Settings recreated(anchor);
+    check(recreated.root == requested && fs::is_directory(requested) &&
+          recreated.directory_warnings.size() == 1 && recreated.directory_warnings.contains("data"),
+          "missing configured data was not created with a warning");
+    auto firmware = root / "new-firmware", saves = root / "new-saves";
+    recreated.system = firmware; recreated.saves = saves; recreated.write();
+    Settings created(anchor);
+    check(created.system == firmware && created.saves == saves &&
+          fs::is_directory(firmware) && fs::is_directory(saves) &&
+          created.directory_warnings.size() == 2 && created.directory_warnings.contains("system") &&
+          created.directory_warnings.contains("saves"), "configured firmware/save creation or warnings");
+
+    // An ordinary file blocks mkdir even when tests run as root.
+    auto blocked = root / "blocked";
+    atomic_write(blocked, "keep", 4);
+    auto lost_data = blocked / "data", lost_cores = blocked / "cores";
+    auto lost_firmware = blocked / "firmware", lost_saves = blocked / "saves";
+    auto lost_games = root / "unmounted-games";
+    Json preferences{{"cores", lost_cores.string()}, {"system", lost_firmware.string()},
+        {"saves", lost_saves.string()}, {"game_directory", lost_games.string()},
+        {"browse", root.string()}, {"fps", true}};
+    json_write(defaults / "settings.json", preferences);
+    json_write(anchor / "data-location.json", Json{{"directory", lost_data.string()}});
+    auto redirect = read(anchor / "data-location.json");
+    auto original_config = read(anchor / "settings.json"); // No anchor settings are created by fallback.
+    Settings fallback(anchor);
+    check(fallback.root == defaults && fallback.system == defaults / "system" &&
+          fallback.saves == defaults / "saves" && fallback.cores == home &&
+          fallback.browser_start() == home && fallback.fps, "directory fallback order");
+    check(fallback.directory_warnings.size() == 5, "not all unavailable directories warned");
+    for (const std::string key : {"data", "system", "saves"})
+        check(fallback.directory_warnings.at(key).find("Make sure the directory settings are correct.") != std::string::npos,
+              "writable-directory warning omitted the settings reminder");
+    for (const std::string key : {"games", "cores"})
+        check(fallback.directory_warnings.at(key).find("Make sure") == std::string::npos,
+              "browser-directory warning had the wrong reminder");
+    check(fallback.directory("data") == lost_data && fallback.directory("cores") == lost_cores &&
+          fallback.directory("system") == lost_firmware && fallback.directory("saves") == lost_saves &&
+          fallback.directory("games") == lost_games, "configured paths not retained in memory");
+    fallback.write();
+    Json persisted; std::ifstream(fallback.config) >> persisted;
+    for (const auto* key : {"cores", "system", "saves", "game_directory"})
+        check(persisted.at(key) == preferences.at(key), "runtime fallback overwrote a configured path");
+    check(read(anchor / "data-location.json") == redirect &&
+          read(anchor / "settings.json") == original_config && read(blocked) == "keep" &&
+          !fs::exists(lost_games), "fallback changed the redirect, original data or missing game folder");
+    auto replacement = root / "replacement";
+    fs::create_directories(replacement);
+    fallback.set_directory("cores", replacement);
+    fallback.write();
+    Settings changed(anchor);
+    check(changed.cores == replacement && !changed.directory_warnings.contains("cores"),
+          "explicit directory selection did not replace the old fallback preference");
+    fallback.set_directory("data", replacement); fallback.write();
+    check(Settings(anchor).root == replacement, "could not choose another data directory during fallback");
+
+    // The default may not exist yet: create it after the requested path fails.
+    auto new_home = root / "new-home";
+    fs::create_directories(new_home); setenv("HOME", new_home.c_str(), 1);
+    json_write(anchor / "data-location.json", Json{{"directory", lost_data.string()}});
+    Settings new_default(anchor);
+    check(new_default.root == new_home / ".local/share/lilt" && fs::is_directory(new_default.root) &&
+          fs::is_directory(new_default.system) && fs::is_directory(new_default.saves),
+          "missing default data fallback was not created");
+    // If the default cannot be created either, use HOME for all writable paths.
+    auto final_home = root / "last-resort";
+    fs::create_directories(final_home);
+    atomic_write(final_home / ".local", "keep", 4);
+    setenv("HOME", final_home.c_str(), 1);
+    Settings last_resort(anchor);
+    check(last_resort.root == final_home && last_resort.system == final_home &&
+          last_resort.saves == final_home && last_resort.cores == final_home &&
+          !fs::exists(final_home / "cores"), "HOME last-resort fallback");
+    last_resort.write();
+    check(read(anchor / "data-location.json") == redirect, "last-resort fallback rewrote the redirect");
+
+    // Read/write access matters, not just whether a directory exists.
+    if (geteuid() != 0) {
+        auto locked = root / "locked";
+        fs::create_directories(locked);
+        fs::permissions(locked, fs::perms::none);
+        struct PermissionsGuard {
+            fs::path path;
+            ~PermissionsGuard() { std::error_code error; fs::permissions(path, fs::perms::owner_all, error); }
+        } permissions{locked};
+        json_write(anchor / "data-location.json", Json{{"directory", locked.string()}});
+        Settings denied(anchor);
+        check(denied.root == final_home && denied.directory_warnings.contains("data"),
+              "inaccessible data directory was accepted");
+    }
+}
+
 int main() {
     try {
         auto name = (fs::temp_directory_path() / "lilt-storage-test-XXXXXX").string();
         auto directory = mkdtemp(name.data());
         check(directory != nullptr, "create isolated test directory");
         fs::path root = directory;
+        directory_tests(root / "directory-recovery");
         fs::create_directories(root / "source/core");
         fs::create_directories(root / "target/core");
         atomic_write(root / "source/core/game.srm", "new", 3);
@@ -95,11 +228,13 @@ int main() {
         settings.write();
         Settings game_settings(root / "settings");
         check(game_settings.game_directory == games && game_settings.browser_start() == games, "base game folder roundtrip/start");
-        bool invalid_game_directory = false;
-        try { game_settings.set_game_directory(root / "missing"); } catch (...) { invalid_game_directory = true; }
-        check(invalid_game_directory && game_settings.game_directory == games, "invalid base folder changed setting");
+        game_settings.set_game_directory(root / "missing");
+        check(game_settings.browser_start() == fs::path(std::getenv("HOME")) &&
+              game_settings.game_directory == root / "missing" && game_settings.directory_warnings.contains("games"),
+              "unavailable game folder did not warn/fall back/preserve preference");
+        game_settings.set_game_directory(games);
         fs::rename(games, root / "disconnected-games");
-        check(game_settings.browser_start() == game_settings.browse && game_settings.game_directory == games,
+        check(game_settings.browser_start() == fs::path(std::getenv("HOME")) && game_settings.game_directory == games,
             "missing base folder did not safely fall back/preserve preference");
         game_settings.set_game_directory({});
         check(game_settings.game_directory.empty() && game_settings.browser_start() == game_settings.browse, "clear base folder");
