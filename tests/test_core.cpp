@@ -127,7 +127,7 @@ bool retro_load_game(const retro_game_info* game) {
         hardware_resize = std::strstr(game->path, ".hw-resize");
         if (hardware_resize) {
             static retro_variable sizes[]{
-                {"fixture_hw_size", "Hardware size; initial|grow|shrink|same|geometry|invalid|timing"}, {}};
+                {"fixture_hw_size", "Hardware size; initial|grow|shrink|same|geometry|invalid|timing|combined"}, {}};
             environment(RETRO_ENVIRONMENT_SET_VARIABLES, sizes);
         }
         hw = {};
@@ -213,6 +213,10 @@ void retro_run() {
                 else if (hardware_size == "invalid") next.geometry.max_width = ~0u;
                 else if (hardware_size == "initial") next.geometry = {64, 48, 96, 80, 4.f / 3.f};
                 else if (hardware_size == "timing") next.timing = {50, 48000};
+                else if (hardware_size == "combined") {
+                    next.geometry = {160, 120, 192, 160, 4.f / 3.f};
+                    next.timing = {50, 48000};
+                }
                 // Non-default core-owned bindings catch accidental context
                 // switches, leaked bindings, and allocation through a bound PBO.
                 GLuint textures[1]{}, buffers[1]{}, renderbuffers[1]{}, fbos[2]{};

@@ -182,6 +182,10 @@ if(BUILD_TESTING)
   target_compile_definitions(core_callback_tests PRIVATE GL_GLEXT_PROTOTYPES)
   target_compile_options(core_callback_tests PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(core_callback_tests PRIVATE lilt_ui nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
+  # Inject device-open/resume failures without affecting production audio.
+  target_link_options(core_callback_tests PRIVATE
+    "-Wl,--wrap=SDL_OpenAudioDeviceStream" "-Wl,--wrap=SDL_ResumeAudioStreamDevice"
+    "-Wl,--wrap=SDL_DestroyAudioStream")
   find_program(LILT_XVFB_RUN xvfb-run)
   if(LILT_XVFB_RUN)
     add_test(NAME core_callbacks COMMAND "${LILT_XVFB_RUN}" -a -s "-screen 0 1280x800x24"
@@ -206,7 +210,8 @@ if(BUILD_TESTING)
   target_compile_options(menu_tests PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(menu_tests PRIVATE lilt_ui nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
   # Inject battery query results in tests only; ordinary queries still call SDL.
-  target_link_options(menu_tests PRIVATE "-Wl,--wrap=SDL_GetGamepadPowerInfo")
+  target_link_options(menu_tests PRIVATE "-Wl,--wrap=SDL_GetGamepadPowerInfo"
+    "-Wl,--wrap=SDL_ResumeAudioStreamDevice")
   add_executable(multitap_tests tests/multitap_tests.cpp src/menu.cpp src/core.cpp src/video.cpp src/input.cpp src/storage.cpp)
   target_include_directories(multitap_tests PRIVATE src ${libretro_SOURCE_DIR}/include)
   target_compile_definitions(multitap_tests PRIVATE GL_GLEXT_PROTOTYPES)

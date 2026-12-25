@@ -4,10 +4,198 @@
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 static void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
+}
+
+static bool fail_audio_open = false, fail_audio_resume = false;
+static unsigned audio_open_calls = 0;
+static std::set<SDL_AudioStream*> audio_streams;
+extern "C" SDL_AudioStream* SDLCALL __real_SDL_OpenAudioDeviceStream(
+    SDL_AudioDeviceID, const SDL_AudioSpec*, SDL_AudioStreamCallback, void*);
+extern "C" bool SDLCALL __real_SDL_ResumeAudioStreamDevice(SDL_AudioStream*);
+extern "C" void SDLCALL __real_SDL_DestroyAudioStream(SDL_AudioStream*);
+extern "C" SDL_AudioStream* SDLCALL __wrap_SDL_OpenAudioDeviceStream(
+    SDL_AudioDeviceID device, const SDL_AudioSpec* spec, SDL_AudioStreamCallback callback, void* userdata) {
+    ++audio_open_calls;
+    if (fail_audio_open) { SDL_SetError("Injected audio device open failure"); return nullptr; }
+    auto* stream = __real_SDL_OpenAudioDeviceStream(device, spec, callback, userdata);
+    if (stream) audio_streams.insert(stream);
+    return stream;
+}
+extern "C" bool SDLCALL __wrap_SDL_ResumeAudioStreamDevice(SDL_AudioStream* stream) {
+    if (fail_audio_resume) return SDL_SetError("Injected audio device resume failure");
+    return __real_SDL_ResumeAudioStreamDevice(stream);
+}
+extern "C" void SDLCALL __wrap_SDL_DestroyAudioStream(SDL_AudioStream* stream) {
+    audio_streams.erase(stream);
+    __real_SDL_DestroyAudioStream(stream);
+}
+
+static void audio_open_tests() {
+    {
+        Audio audio;
+        for (bool resume : {false, true}) {
+            fail_audio_open = !resume; fail_audio_resume = resume;
+            bool failed = false;
+            try { audio.open(44100); } catch (const std::runtime_error&) { failed = true; }
+            fail_audio_open = fail_audio_resume = false;
+            check(failed && !audio.stream && audio.rate == 0 && audio_streams.empty(),
+                  "initial audio failure published state or leaked a stream");
+        }
+        audio.open(44100);
+        auto* original = audio.stream;
+        audio.pause(true);
+        std::array<int16_t, 1024> queued{};
+        check(SDL_PutAudioStreamData(original, queued.data(), sizeof(queued)), "queue paused audio fixture");
+        int bytes = SDL_GetAudioStreamQueued(original);
+        check(bytes > 0 && SDL_AudioStreamDevicePaused(original), "audio fixture not paused/queued");
+        fail_audio_open = true;
+        bool failed = false;
+        try { audio.open(48000); } catch (const std::runtime_error&) { failed = true; }
+        fail_audio_open = false;
+        check(failed && audio.stream == original && audio.rate == 44100 && audio.muted &&
+              SDL_AudioStreamDevicePaused(original) && SDL_GetAudioStreamQueued(original) == bytes &&
+              audio_streams.size() == 1, "failed reopen destroyed or changed the working paused stream");
+        auto calls = audio_open_calls;
+        fail_audio_open = fail_audio_resume = true;
+        audio.open(44100);
+        fail_audio_open = fail_audio_resume = false;
+        check(audio_open_calls == calls && audio.stream == original && SDL_GetAudioStreamQueued(original) == bytes,
+              "unchanged audio rate reopened or cleared the stream");
+        for (double rate : {0., 7999., 384001., std::numeric_limits<double>::infinity(),
+                            std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::max()}) {
+            failed = false;
+            try { audio.open(rate); } catch (const std::runtime_error&) { failed = true; }
+            check(failed && audio.stream == original && audio.rate == 44100 && audio_open_calls == calls,
+                  "invalid audio rate reached SDL or changed live state");
+        }
+        audio.submitted = 17; audio.overflows = 3;
+        audio.open(48000);
+        check(audio.rate == 48000 && audio.muted && SDL_AudioStreamDevicePaused(audio.stream) &&
+              audio_streams.size() == 1 && audio.submitted == 17 && audio.overflows == 3,
+              "paused reopen resumed playback, leaked a stream or reset statistics");
+        fail_audio_resume = true;
+        failed = false;
+        try { audio.pause(false); } catch (const std::runtime_error&) { failed = true; }
+        fail_audio_resume = false;
+        check(failed && audio.muted && SDL_AudioStreamDevicePaused(audio.stream),
+              "failed playback resume published an unmuted state");
+        audio.pause(false);
+        original = audio.stream;
+        fail_audio_resume = true;
+        failed = false;
+        try { audio.open(32000); } catch (const std::runtime_error&) { failed = true; }
+        fail_audio_resume = false;
+        check(failed && audio.stream == original && audio.rate == 48000 && !audio.muted &&
+              !SDL_AudioStreamDevicePaused(original) && audio_streams.size() == 1,
+              "resume failure replaced the working stream or leaked its replacement");
+        audio.open(32000);
+        check(audio.rate == 32000 && !SDL_AudioStreamDevicePaused(audio.stream) && audio_streams.size() == 1,
+              "audio reopen did not recover after a device failure");
+    }
+    check(audio_streams.empty(), "audio destruction leaked a stream");
+    std::cout << "PASS: audio open/resume failure rollback, rate validation, paused state, retry and stream cleanup\n";
+}
+
+static void audio_av_tests(Core& core, const fs::path& fixture, const fs::path& root) {
+    auto& video = core.video;
+    for (const char* suffix : {".8888", ".hw-resize", ".hw-resize-cached"}) {
+        auto game = root / ("audio-failure" + std::string(suffix));
+        std::ofstream(game) << "fixture";
+        bool hardware = std::string_view(suffix) != ".8888";
+        for (bool resume : {false, true}) {
+            core.load(fixture, game);
+            if (hardware) core.change_option("fixture_hw_size", "initial");
+            core.run();
+            auto previous = core.av;
+            auto* stream = core.audio.stream;
+            auto context = video.core;
+            auto texture = video.texture, depth = video.depth, framebuffer = video.framebuffer;
+            auto* ram = static_cast<unsigned char*>(core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+            auto resets = ram[8], destroys = ram[9];
+            auto next = previous;
+            next.geometry = {160, 120, 192, 160, 4.f / 3.f};
+            next.timing = {50, 48000};
+            fail_audio_open = !resume; fail_audio_resume = resume;
+            bool accepted = false;
+            if (hardware) {
+                core.change_option("fixture_hw_size", "combined");
+                core.run(); // The fixture must still render its OLD frame in this call.
+                accepted = ram[10];
+            } else accepted = Core::environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &next);
+            fail_audio_open = fail_audio_resume = false;
+            check(!accepted && core.loaded && core.callback_error.empty() && core.audio.stream == stream &&
+                  core.audio.rate == 44100 && !core.audio.muted && audio_streams.size() == 1,
+                  "audio failure stopped emulation or changed the live stream");
+            check(core.av.timing.fps == previous.timing.fps &&
+                  core.av.timing.sample_rate == previous.timing.sample_rate &&
+                  core.av.geometry.base_width == previous.geometry.base_width &&
+                  core.av.geometry.max_width == previous.geometry.max_width &&
+                  video.core == context && video.framebuffer == framebuffer &&
+                  video.texture == texture && video.depth == depth && video.width == 64 && video.height == 48 &&
+                  ram[8] == resets && ram[9] == destroys && SDL_GL_GetCurrentContext() == video.frontend,
+                  "rejected AV update resized/reset hardware or published new timing/geometry");
+            if (hardware) {
+                check(video.texture_w == 96 && video.texture_h == 80 && ram[11], "failed AV resize leaked GL state");
+                auto invalid = next; invalid.geometry.max_width = ~0u;
+                check(!Core::environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &invalid) &&
+                      core.audio.stream == stream && core.audio.rate == 44100 && audio_streams.size() == 1,
+                      "framebuffer rejection committed/leaked the prepared audio stream");
+                core.change_option("fixture_hw_size", "initial"); core.run();
+                core.change_option("fixture_hw_size", "combined"); core.run();
+                check(ram[10] && ram[11] && video.width == 160 && video.height == 120 &&
+                      video.texture_w == 192 && video.texture_h == 160,
+                      "same-call AV resize did not recover after audio failure");
+            } else check(Core::environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &next),
+                         "software AV update did not recover after audio failure");
+            check(core.audio.rate == 48000 && core.av.timing.fps == 50 &&
+                  core.av.timing.sample_rate == 48000 && audio_streams.size() == 1 &&
+                  core.callback_error.empty() && glGetError() == GL_NO_ERROR, "successful AV/audio retry state");
+            auto submitted = core.audio.submitted;
+            core.run();
+            check(core.audio.submitted > submitted, "audio did not continue after recovery");
+            core.audio.pause(true);
+            stream = core.audio.stream;
+            auto paused_av = core.av;
+            paused_av.timing.sample_rate = 32000;
+            fail_audio_open = true;
+            check(!Core::environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &paused_av) &&
+                  core.audio.stream == stream && core.audio.rate == 48000 && core.audio.muted &&
+                  SDL_AudioStreamDevicePaused(stream) && core.callback_error.empty(),
+                  "paused AV audio failure did not preserve its stream/paused state");
+            fail_audio_open = false;
+            check(Core::environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &paused_av) &&
+                  core.audio.rate == 32000 && core.audio.muted &&
+                  SDL_AudioStreamDevicePaused(core.audio.stream) && audio_streams.size() == 1,
+                  "paused AV audio replacement resumed playback or leaked a stream");
+            auto calls = audio_open_calls;
+            stream = core.audio.stream;
+            fail_audio_open = fail_audio_resume = true;
+            check(Core::environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &paused_av) &&
+                  core.audio.stream == stream && audio_open_calls == calls,
+                  "unchanged AV audio rate reopened the stream");
+            fail_audio_open = fail_audio_resume = false;
+            core.unload();
+        }
+    }
+    // An initial load failure must unwind cleanly and allow a later load.
+    core.audio.open(32000);
+    auto game = root / "audio-load-failure.8888";
+    std::ofstream(game) << "fixture";
+    for (bool resume : {false, true}) {
+        fail_audio_open = !resume; fail_audio_resume = resume;
+        bool failed = false;
+        try { core.load(fixture, game); } catch (const std::runtime_error&) { failed = true; }
+        fail_audio_open = fail_audio_resume = false;
+        check(failed && !core.loaded && !core.handle && audio_streams.size() == 1 &&
+              core.audio.muted && SDL_GL_GetCurrentContext() == video.frontend, "failed audio load cleanup");
+        core.load(fixture, game); core.run(); core.unload();
+    }
+    std::cout << "PASS: software/hardware AV audio failure rollback, same-call recovery and load-failure cleanup\n";
 }
 
 static unsigned reports = 0;
@@ -107,6 +295,7 @@ int main(int argc, char** argv) {
         } temporary{directory};
         check(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD), SDL_GetError());
         struct SDLGuard { ~SDLGuard() { SDL_Quit(); } } sdl;
+        audio_open_tests();
         Settings settings(temporary.path);
         settings.fullscreen = false;
         settings.rumble = false;
@@ -160,6 +349,7 @@ int main(int argc, char** argv) {
         mgba_save_tests(core, temporary.path);
         core.unload();
         std::cout << "PASS: mGBA SRAM/EEPROM restore sizes, erased padding and scoped mismatch protection\n";
+        audio_av_tests(core, argv[1], temporary.path);
         if (argc == 4) {
             // Optional real-core compatibility check: all writes still go to
             // this harness's private system/save directories, never user data.

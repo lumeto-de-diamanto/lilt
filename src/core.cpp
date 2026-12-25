@@ -651,13 +651,27 @@ bool Core::environment(unsigned cmd, void* data) {
                 next.timing.sample_rate > 384000) return false;
             bool resized = false;
             if (loaded) {
+                Audio pending;
+                pending.muted = audio.muted;
+                if (!audio.stream || audio.rate != int(next.timing.sample_rate)) {
+                    try { pending.open(next.timing.sample_rate); }
+                    catch (const std::runtime_error& e) {
+                        // This request can be refused without stopping a core
+                        // that continues using its previous AV configuration.
+                        std::cerr << "AV update rejected: " << e.what() << '\n';
+                        return false;
+                    }
+                }
                 // The core may render at the new size in this very retro_run.
-                // Do not publish dimensions we rejected.
+                // Prepare audio before resizing, then commit only if both work.
                 resized = video.framebuffer &&
                     (video.texture_w != std::max(next.geometry.max_width, next.geometry.base_width) ||
                      video.texture_h != std::max(next.geometry.max_height, next.geometry.base_height));
                 if (video.framebuffer && !video.resize_hardware(next.geometry)) return false;
-                audio.open(next.timing.sample_rate);
+                if (pending.stream) {
+                    std::swap(audio.stream, pending.stream);
+                    std::swap(audio.rate, pending.rate);
+                }
             }
             av = next;
             if (resized && !video.hw.cache_context && video.hw.context_destroy && video.hw.context_reset) {

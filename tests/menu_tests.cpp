@@ -21,6 +21,13 @@ extern "C" SDL_PowerState SDLCALL __wrap_SDL_GetGamepadPowerInfo(SDL_Gamepad* pa
     return found->second.first;
 }
 
+static bool fail_audio_resume = false;
+extern "C" bool SDLCALL __real_SDL_ResumeAudioStreamDevice(SDL_AudioStream*);
+extern "C" bool SDLCALL __wrap_SDL_ResumeAudioStreamDevice(SDL_AudioStream* stream) {
+    if (fail_audio_resume) return SDL_SetError("Injected audio device resume failure");
+    return __real_SDL_ResumeAudioStreamDevice(stream);
+}
+
 static void check(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
 }
@@ -1370,6 +1377,23 @@ int main(int argc, char** argv) {
             h.choose("back"); h.choose("back"); h.choose("resume");
             check(!menu.menu && input.resume_block && !core.audio.muted && !SDL_CursorVisible(),
                   "explicit resume after focus loss lost release guard/audio/cursor behavior");
+            core.run(); h.main_menu(); h.hide_pointer();
+        }
+        {
+            auto frames = core.frames;
+            auto* stream = core.audio.stream;
+            auto notices = h.state()["notifications"].get<unsigned>();
+            fail_audio_resume = true;
+            h.choose("resume");
+            fail_audio_resume = false;
+            check(menu.menu && core.loaded && core.audio.muted && core.audio.stream == stream &&
+                  SDL_AudioStreamDevicePaused(stream) && SDL_CursorVisible() && core.frames == frames &&
+                  h.state()["notifications"] == notices + 1 &&
+                  h.state()["notification_details"].back()["text"] == "Audio could not be resumed.",
+                  "audio resume failure left the menu, unmuted playback or lost its error notification");
+            h.choose("resume");
+            check(!menu.menu && !core.audio.muted && !SDL_CursorVisible(),
+                  "menu resume did not recover after audio failure");
             core.run(); h.main_menu(); h.hide_pointer();
         }
         {

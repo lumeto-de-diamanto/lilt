@@ -1,6 +1,9 @@
 #include "runtime.hpp"
 #include <algorithm>
+#include <cmath>
 #include <iostream>
+#include <memory>
+#include <stdexcept>
 
 namespace {
 constexpr std::array<SDL_GamepadButton, 16> mapping{{
@@ -458,24 +461,32 @@ void Input::set_rumble_enabled(bool enabled) {
 Audio::~Audio() { if (stream) SDL_DestroyAudioStream(stream); }
 
 void Audio::open(double sample_rate) {
+    if (!std::isfinite(sample_rate) || sample_rate < 8000 || sample_rate > 384000)
+        throw std::runtime_error("Invalid core audio rate.");
     int wanted = int(sample_rate);
-    if (wanted < 8000 || wanted > 384000) throw std::runtime_error("Invalid core audio rate.");
     if (stream && rate == wanted) return;
+    SDL_AudioSpec spec{SDL_AUDIO_S16, 2, wanted};
+    // Prepare first: opening/resuming a replacement must not destroy working
+    // playback, its queued samples, or its paused state if the device fails.
+    std::unique_ptr<SDL_AudioStream, decltype(&SDL_DestroyAudioStream)> next(
+        SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr),
+        SDL_DestroyAudioStream);
+    if (!next || (!muted && !SDL_ResumeAudioStreamDevice(next.get())))
+        throw std::runtime_error(std::string("Audio: ") + SDL_GetError());
     if (stream) SDL_DestroyAudioStream(stream);
+    stream = next.release();
     rate = wanted;
-    SDL_AudioSpec spec{SDL_AUDIO_S16, 2, rate};
-    stream = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK, &spec, nullptr, nullptr);
-    if (!stream) throw std::runtime_error(std::string("Audio: ") + SDL_GetError());
-    SDL_ResumeAudioStreamDevice(stream);
     std::cerr << "Audio: " << SDL_GetCurrentAudioDriver() << ", " << rate << " Hz\n";
 }
 
 void Audio::pause(bool paused) {
+    if (stream) {
+        SDL_ClearAudioStream(stream);
+        if (paused) SDL_PauseAudioStreamDevice(stream);
+        else if (!SDL_ResumeAudioStreamDevice(stream))
+            throw std::runtime_error(std::string("Audio: ") + SDL_GetError());
+    }
     muted = paused;
-    if (!stream) return;
-    SDL_ClearAudioStream(stream);
-    if (paused) SDL_PauseAudioStreamDevice(stream);
-    else SDL_ResumeAudioStreamDevice(stream);
 }
 
 size_t Audio::push(const int16_t* data, size_t frames) {

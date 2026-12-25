@@ -85,12 +85,16 @@ void Menu::report_error(const std::string& message, const std::exception& error)
 }
 
 void Menu::pause(bool paused) {
+    try { core.audio.pause(paused); }
+    catch (const std::exception& e) {
+        report_error("Audio could not be resumed.", e);
+        return;
+    }
     menu = paused;
     held_direction = 0;
     dropdown.reset();
     dragging = 0;
     core.last_frame_ns = 0;
-    core.audio.pause(paused);
     input.release_keys();
     if (!paused) input.resume_block = true;
     if (paused) {
