@@ -217,6 +217,14 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
         save_memory(true);
         saves_valid = true;
         if (!callback_error.empty()) throw std::runtime_error(callback_error);
+        // A core may replace placeholder choices during init/load/context_reset.
+        // Validate CLI choices against its final list, not an intermediate one.
+        for (const auto& option : options) {
+            auto launch = settings.launch_options.find(option.key);
+            if (launch != settings.launch_options.end() &&
+                std::find(option.values.begin(), option.values.end(), launch->second) == option.values.end())
+                throw std::runtime_error("Invalid launch core option value.");
+        }
         // Reassert the existing slot colors after core/content initialization:
         // controllers can lose their lightbar state between game launches.
         input.leds();
@@ -425,21 +433,36 @@ void Core::save_memory(bool restore) {
     }
 }
 
-void Core::register_option(Option option, const char* default_value) {
-    if (option.values.empty()) return;
-    option.default_value = default_value ? default_value : option.values.front();
-    auto& value = settings.options[option.key];
-    if (std::find(option.values.begin(), option.values.end(), value) == option.values.end())
-        value = option.default_value;
-    auto effective = settings.option_value(option.key);
-    if (std::find(option.values.begin(), option.values.end(), effective) == option.values.end()) {
-        if (settings.launch_overridden(option.key, true)) throw std::runtime_error("Invalid launch core option value.");
-        effective = value;
+void Core::register_options(std::vector<Option> definitions, std::vector<OptionCategory> groups) {
+    // SET_* supplies a complete replacement, not a patch. Build it before
+    // publishing so the menu and GET_VARIABLE see the same set of options.
+    std::erase_if(definitions, [](const auto& option) {
+        return option.values.empty() ||
+            std::find(option.values.begin(), option.values.end(), option.default_value) == option.values.end();
+    });
+    auto defaults = settings.options;
+    std::map<std::string, std::string> values;
+    for (const auto& option : definitions) {
+        auto valid = [&](const auto& value) {
+            return std::find(option.values.begin(), option.values.end(), value) != option.values.end();
+        };
+        auto& general = defaults[option.key];
+        if (!valid(general)) general = option.default_value;
+        auto effective = settings.option_value(option.key);
+        if (!valid(effective)) effective = general;
+        values[option.key] = std::move(effective);
     }
-    active_options[option.key] = effective;
-    auto existing = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.key == option.key; });
-    if (existing != options.end()) *existing = std::move(option);
-    else options.push_back(std::move(option));
+    auto multitap = [](const auto& values) {
+        auto found = values.find("swanstation_ControllerPorts_MultitapMode");
+        return found == values.end() ? std::string{} : found->second;
+    };
+    if (loaded && console_name(path) == "PlayStation" && multitap(values) != multitap(active_options))
+        controllers_dirty = true;
+    options_dirty |= values != active_options;
+    settings.options.swap(defaults);
+    options.swap(definitions);
+    categories.swap(groups);
+    active_options.swap(values);
 }
 
 void Core::change_option(const std::string& key, const std::string& value, bool per_game, bool temporary) {
@@ -548,6 +571,8 @@ bool Core::environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_CORE_OPTIONS_VERSION:
             *static_cast<unsigned*>(data) = 2; return true;
         case RETRO_ENVIRONMENT_SET_VARIABLES: {
+            if (!data) return true; // Legacy support probe.
+            std::vector<Option> definitions;
             for (auto v = static_cast<retro_variable*>(data); v && v->key; ++v) {
                 if (!v->value) continue;
                 std::string text = v->value;
@@ -560,14 +585,19 @@ bool Core::environment(unsigned cmd, void* data) {
                     o.values.push_back(text.substr(begin, end - begin));
                     begin = end == std::string::npos ? end : end + 1;
                 }
-                register_option(std::move(o), nullptr);
+                if (!o.values.empty()) o.default_value = o.values.front();
+                definitions.push_back(std::move(o));
             }
+            register_options(std::move(definitions));
             return true;
         }
-        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL: {
+            auto intl = static_cast<retro_core_options_intl*>(data);
             return environment(RETRO_ENVIRONMENT_SET_CORE_OPTIONS,
-                const_cast<retro_core_option_definition*>(static_cast<retro_core_options_intl*>(data)->us));
+                intl ? intl->us : nullptr);
+        }
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS: {
+            std::vector<Option> definitions;
             for (auto v = static_cast<retro_core_option_definition*>(data); v && v->key; ++v) {
                 Option o; o.key = v->key; o.title = v->desc ? v->desc : v->key;
                 o.description = v->info ? v->info : "";
@@ -576,45 +606,57 @@ bool Core::environment(unsigned cmd, void* data) {
                     o.values.emplace_back(value.value);
                     o.labels.emplace_back(value.label ? value.label : value.value);
                 }
-                register_option(std::move(o), v->default_value);
+                o.default_value = v->default_value ? v->default_value : (o.values.empty() ? "" : o.values.front());
+                definitions.push_back(std::move(o));
             }
+            register_options(std::move(definitions));
             return true;
         }
-        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL:
+        case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL: {
+            auto intl = static_cast<retro_core_options_v2_intl*>(data);
             return environment(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2,
-                static_cast<retro_core_options_v2_intl*>(data)->us);
+                intl ? intl->us : nullptr);
+        }
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2: {
-            auto definitions = static_cast<retro_core_options_v2*>(data);
-            categories.clear();
-            for (auto c = definitions->categories; c && c->key; ++c)
-                categories.push_back({c->key, c->desc ? c->desc : c->key, c->info ? c->info : ""});
-            for (auto v = definitions->definitions; v && v->key; ++v) {
+            auto source = static_cast<retro_core_options_v2*>(data);
+            std::vector<Option> definitions;
+            std::vector<OptionCategory> groups;
+            for (auto c = source ? source->categories : nullptr; c && c->key; ++c)
+                groups.push_back({c->key, c->desc ? c->desc : c->key, c->info ? c->info : ""});
+            for (auto v = source ? source->definitions : nullptr; v && v->key; ++v) {
                 Option o; o.key = v->key; o.title = v->desc ? v->desc : v->key;
                 o.description = v->info ? v->info : "";
-                o.category = v->category_key ? v->category_key : "";
-                if (v->desc_categorized) o.title = v->desc_categorized;
-                if (v->info_categorized) o.description = v->info_categorized;
+                if (v->category_key && std::any_of(groups.begin(), groups.end(),
+                        [&](const auto& group) { return group.key == v->category_key; })) {
+                    o.category = v->category_key;
+                    if (v->desc_categorized && *v->desc_categorized) o.title = v->desc_categorized;
+                    if (v->info_categorized && *v->info_categorized) o.description = v->info_categorized;
+                }
                 for (const auto& value : v->values) {
                     if (!value.value) break;
                     o.values.emplace_back(value.value);
                     o.labels.emplace_back(value.label ? value.label : value.value);
                 }
-                register_option(std::move(o), v->default_value);
+                o.default_value = v->default_value ? v->default_value : (o.values.empty() ? "" : o.values.front());
+                definitions.push_back(std::move(o));
             }
+            register_options(std::move(definitions), std::move(groups));
             return true;
         }
         case RETRO_ENVIRONMENT_GET_VARIABLE: {
+            if (!data) return true;
             auto v = static_cast<retro_variable*>(data);
-            auto value = active_options.find(v->key);
-            if (value == active_options.end() &&
-                (settings.options.contains(v->key) || settings.launch_overridden(v->key, true)))
-                value = active_options.emplace(v->key, settings.option_value(v->key)).first;
+            auto value = v->key ? active_options.find(v->key) : active_options.end();
             v->value = value == active_options.end() ? nullptr : value->second.c_str();
-            return v->value != nullptr;
+            return true; // Support is independent of whether this key exists.
         }
         case RETRO_ENVIRONMENT_SET_VARIABLE: {
+            if (!data) return true;
             auto v = static_cast<retro_variable*>(data);
-            if (!v || !v->key || !v->value) return false;
+            if (!v->key || !*v->key || !v->value || !*v->value) return false;
+            auto option = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.key == v->key; });
+            if (option == options.end() ||
+                std::find(option->values.begin(), option->values.end(), v->value) == option->values.end()) return false;
             // Core-side adjustments to a launch-only value must stay temporary.
             change_option(v->key, v->value, settings.overridden(v->key, true),
                           settings.launch_overridden(v->key, true)); return true;
@@ -622,12 +664,14 @@ bool Core::environment(unsigned cmd, void* data) {
         case RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE:
             *static_cast<bool*>(data) = options_dirty; options_dirty = false; return true;
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY: {
+            if (!data) return true;
             auto d = static_cast<retro_core_option_display*>(data);
-            for (auto& option : options) if (option.key == d->key) option.visible = d->visible;
+            for (auto& option : options) if (d->key && option.key == d->key) option.visible = d->visible;
             return true;
         }
         case RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK:
-            display_callback = *static_cast<retro_core_options_update_display_callback*>(data); return true;
+            display_callback = data ? *static_cast<retro_core_options_update_display_callback*>(data) :
+                retro_core_options_update_display_callback{}; return true;
         case RETRO_ENVIRONMENT_SET_CONTROLLER_INFO: {
             controllers.clear();
             auto c = static_cast<retro_controller_info*>(data);

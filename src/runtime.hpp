@@ -176,7 +176,7 @@ struct Core {
     void refresh_options();
     void poll_pointer();
     std::string input_label(unsigned input) const;
-    void register_option(Option option, const char* default_value);
+    void register_options(std::vector<Option> definitions, std::vector<OptionCategory> groups = {});
     bool environment(unsigned command, void* data);
     static bool environment_cb(unsigned command, void* data) noexcept;
     static void log(retro_log_level level, const char* format, ...);

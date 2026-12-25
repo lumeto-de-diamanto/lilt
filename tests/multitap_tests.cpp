@@ -185,6 +185,19 @@ int main(int argc, char** argv) {
         nav.choose(mode); nav.choice("BothPorts"); core.run(); route(2);
         check(settings.options.at(mode) == "Disabled" && menu.menu &&
               nav.state()["notifications"].get<unsigned>() == notices + 1, "unsupported mode rollback/non-modal error");
+        core.unload(); load("swanstation_libretro.so", "dynamic.cue");
+        core.change_option(mode, "BothPorts"); route(8);
+        // Rebuild the complete four-option list without the active tap mode.
+        // The core must see the fallback and matching devices on its next frame.
+        retro_variable revised[]{
+            {mode.c_str(), "arbitrary heading; Disabled|Port1Only"},
+            {"swanstation_Controller1_ForceAnalog", "another heading; false|true"},
+            {"swanstation_Controller2_ForceAnalog", "another heading; false|true"},
+            {"swanstation_Controller_AnalogCombo", "another heading; 3|0"}, {}};
+        check(Core::environment_cb(RETRO_ENVIRONMENT_SET_VARIABLES, revised), "replace controller options");
+        route(2);
+        check(device(2) == RETRO_DEVICE_NONE && device(7) == RETRO_DEVICE_NONE,
+              "dynamic option fallback left extra controllers connected");
         core.unload(); settings.ps1_analog = {false, false};
         load("bsnes_hd_beta_libretro.so", "snes.sfc"); route(2);
         nav.system(); nav.choose("multitap"); nav.choice(true); core.run(); route(5);

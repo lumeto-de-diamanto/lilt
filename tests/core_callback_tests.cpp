@@ -310,6 +310,124 @@ static void option_api_tests(Core& core, const fs::path& fixture, const fs::path
     std::cout << "PASS: legacy/v1/v2/international option defaults, machine values and update notifications\n";
 }
 
+static void option_reregistration_tests(Core& core, const fs::path& fixture, const fs::path& game) {
+    const unsigned commands[]{RETRO_ENVIRONMENT_SET_VARIABLES, RETRO_ENVIRONMENT_SET_CORE_OPTIONS,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_INTL, RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2,
+        RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2_INTL};
+    // Use temporary definitions: the frontend must own the registered data.
+    auto define = [&](unsigned version, std::string key, std::vector<std::string> values, std::string default_value) {
+        std::string text = "arbitrary heading; ";
+        retro_core_option_definition v1[2]{};
+        retro_core_option_v2_definition definitions[2]{};
+        v1[0].key = definitions[0].key = key.c_str();
+        v1[0].desc = definitions[0].desc = "unrelated heading";
+        v1[0].default_value = definitions[0].default_value = default_value.c_str();
+        for (size_t n = 0; n < values.size(); ++n) {
+            if (n) text += '|';
+            text += values[n];
+            v1[0].values[n] = definitions[0].values[n] = {values[n].c_str(), "arbitrary label"};
+        }
+        retro_variable legacy[]{{key.c_str(), text.c_str()}, {}};
+        retro_core_options_intl intl1{v1, nullptr};
+        retro_core_options_v2 v2{nullptr, definitions};
+        retro_core_options_v2_intl intl2{&v2, nullptr};
+        void* data[]{legacy, v1, &intl1, &v2, &intl2};
+        check(Core::environment_cb(commands[version], data[version]), "dynamic option registration failed");
+    };
+    auto value = [](const std::string& key) {
+        retro_variable query{key.c_str(), "not-reset"};
+        check(Core::environment_cb(RETRO_ENVIRONMENT_GET_VARIABLE, &query), "option lookup support disappeared");
+        return query.value ? std::string(query.value) : std::string{};
+    };
+    auto updated = [] {
+        bool changed = false;
+        check(Core::environment_cb(RETRO_ENVIRONMENT_GET_VARIABLE_UPDATE, &changed), "option update query failed");
+        return changed;
+    };
+    for (unsigned version = 0; version < 5; ++version) {
+        core.load(fixture, game);
+        auto key = "dynamic_option_" + std::to_string(version);
+        auto replacement = key + "_replacement";
+        define(version, key, {"one", "two"}, "one");
+        check(value("fixture_color").empty(), "replacement registration retained a stale core option");
+        check(value(key) == "one", "dynamic option default not applied");
+        core.change_option(key, "two");
+        updated();
+        define(version, key, {"three", "two", "one"}, "three");
+        check(value(key) == "two", "new default reset a still-valid selection");
+        check(!updated(), "metadata-only registration reported a value change");
+
+        define(version, key, {"three", "one"}, "three");
+        check(value(key) == "three" && updated() && !updated(),
+              "removed choice did not fall back and notify the core");
+        auto before = core.settings.options;
+        retro_variable invalid{key.c_str(), "two"};
+        check(!Core::environment_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &invalid) &&
+              value(key) == "three" && core.settings.options == before && core.callback_error.empty(),
+              "setting a removed choice damaged the active registration");
+
+        core.settings.set_option(key, "one", true);
+        define(version, key, {"three", "one"}, "three");
+        check(value(key) == "one", "re-registration lost a valid game override");
+        core.settings.set_option(key, "one");
+        core.settings.launch_options[key] = "three";
+        define(version, key, {"one", "three"}, "one");
+        check(value(key) == "three", "re-registration lost launch precedence over the game profile");
+        core.settings.write();
+        Settings saved(core.settings.root); saved.activate_game(game);
+        check(saved.options.at(key) == "one" && saved.option_value(key) == "one",
+              "re-registration persisted a temporary override into saved preferences");
+        // A previously valid CLI value may disappear as a core rebuilds its list.
+        define(version, key, {"one", "four"}, "one");
+        check(value(key) == "one" && core.callback_error.empty(), "dynamic choices made a launch override fatal");
+        define(version, key, {"three", "one"}, "three");
+        check(value(key) == "three", "temporary choice was lost when its value became available again");
+        core.settings.launch_options.erase(key);
+
+        // Keep the option count unchanged while replacing the registered key.
+        define(version, replacement, {"one", "two"}, "one");
+        check(value(key).empty() && value(replacement) == "one", "old option survived a replacement definition");
+        retro_variable removed{key.c_str(), "one"};
+        check(!Core::environment_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &removed) && value(key).empty(),
+              "saved preferences resurrected an unregistered option");
+        if (version != 0) {
+            define(version, replacement, {"one", "two"}, "not-a-choice");
+            check(value(replacement).empty(), "invalid default exposed an unusable option");
+        }
+        define(version, replacement, {"one", "two"}, "one");
+        // v1/v2 explicitly support clearing with NULL; legacy supports a probe.
+        check(Core::environment_cb(commands[version], nullptr), "NULL option registration was not supported");
+        if (version != 0) check(value(replacement).empty(), "NULL registration did not clear core options");
+        if (version == 2) {
+            retro_core_options_intl empty{};
+            check(Core::environment_cb(commands[version], &empty), "empty international registration failed");
+        } else if (version == 4) {
+            retro_core_options_v2_intl empty{};
+            check(Core::environment_cb(commands[version], &empty), "empty international registration failed");
+        }
+        check(Core::environment_cb(RETRO_ENVIRONMENT_GET_VARIABLE, nullptr) &&
+              Core::environment_cb(RETRO_ENVIRONMENT_SET_VARIABLE, nullptr) &&
+              Core::environment_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_DISPLAY, nullptr) &&
+              Core::environment_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_UPDATE_DISPLAY_CALLBACK, nullptr),
+              "option support probes failed");
+        check(core.callback_error.empty(), "option replacement left a callback failure");
+        core.unload();
+        core.load(fixture, game);
+        check(value(replacement).empty() && value("fixture_color") == core.settings.option_value("fixture_color"),
+              "core reload exposed a previous registration");
+        core.unload();
+    }
+    auto dynamic_game = game.parent_path() / "reregister.options";
+    test::write(dynamic_game, "fixture");
+    core.settings.launch_options["fixture_color"] = "green";
+    core.load(fixture, dynamic_game); core.run();
+    auto* ram = static_cast<unsigned char*>(core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+    check(ram[14] == 1 && core.callback_error.empty(), "intermediate option list rejected a valid final launch choice");
+    core.unload();
+    core.settings.launch_options.erase("fixture_color");
+    std::cout << "PASS: dynamic option replacement, choices, profiles, temporary values, clearing and reload\n";
+}
+
 int main(int argc, char** argv) {
     try {
         test::Environment environment;
@@ -380,6 +498,7 @@ int main(int argc, char** argv) {
         std::cout << "PASS: mGBA SRAM/EEPROM restore sizes, erased padding and scoped mismatch protection\n";
         audio_av_tests(core, argv[1], temporary.path);
         option_api_tests(core, argv[1], game);
+        option_reregistration_tests(core, argv[1], game);
         if (argc == 4) {
             // Optional real-core compatibility check: all writes still go to
             // this harness's private system/save directories, never user data.

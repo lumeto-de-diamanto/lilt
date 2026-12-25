@@ -122,6 +122,14 @@ bool retro_load_game(const retro_game_info* game) {
         !environment(RETRO_ENVIRONMENT_SET_AUDIO_BUFFER_STATUS_CALLBACK, nullptr))
         return false;
     if (std::strstr(game->path, ".menu")) menu_options();
+    if (std::strstr(game->path, ".options")) {
+        // Both updates retain the initial option count. The first is an
+        // intermediate list, before content-dependent choices are available.
+        retro_variable intermediate[]{{"fixture_color", "Intermediate color; red|blue"}, {}};
+        retro_variable final[]{{"fixture_color", "Final color; red|green|blue"}, {}};
+        environment(RETRO_ENVIRONMENT_SET_VARIABLES, intermediate);
+        environment(RETRO_ENVIRONMENT_SET_VARIABLES, final);
+    }
     if (std::strstr(game->path, ".hw")) {
         hardware = true;
         hardware_resize = std::strstr(game->path, ".hw-resize");

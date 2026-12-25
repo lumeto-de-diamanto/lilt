@@ -473,6 +473,64 @@ static void directory_override_tests(MenuHarness& h, const fs::path& root) {
     h.main();
 }
 
+static void dynamic_option_tests(MenuHarness& h, const fs::path& fixture, const fs::path& game) {
+    h.core.load(fixture, game);
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, nullptr), "clear fixture options");
+    retro_core_option_v2_category categories[]{{"dynamic_before", "arbitrary category", ""}, {}};
+    retro_core_option_v2_definition definitions[]{
+        {"menu_dynamic", "arbitrary heading", nullptr, "", nullptr, "dynamic_before",
+            {{"one", "label A"}, {"two", "label B"}}, "one"}, {}};
+    retro_core_options_v2 options{categories, definitions};
+    auto define = [&] {
+        require(Core::environment_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS_V2, &options), "replace menu options");
+    };
+    auto selected = [&] {
+        auto state = h.state();
+        return state["dropdown_values"][state["dropdown_selection"].get<size_t>()];
+    };
+    define();
+    h.system(); h.choose("category:dynamic_before"); h.choose("menu_dynamic"); h.choice("two");
+
+    categories[0].key = definitions[0].category_key = "dynamic_after";
+    definitions[0].values[0] = {"three", nullptr};
+    definitions[0].values[1] = {"two", nullptr};
+    definitions[0].values[2] = {"one", nullptr};
+    definitions[0].default_value = "three";
+    define();
+    h.system();
+    require(!h.has("category:dynamic_before") && h.has("category:dynamic_after"), "menu retained an old option category");
+    h.choose("category:dynamic_after"); h.choose("menu_dynamic");
+    require(selected() == "two", "menu reset a valid selection during re-registration");
+    h.choice("three");
+    h.system(true); h.choose("category:dynamic_after"); h.choose("menu_dynamic"); h.choice("two");
+
+    definitions[0].values[0] = {"one", nullptr};
+    definitions[0].values[1] = {"three", nullptr};
+    definitions[0].values[2] = {};
+    define();
+    h.system(true); h.choose("category:dynamic_after"); h.choose("menu_dynamic");
+    require(selected() == "three", "menu did not show the effective fallback for a removed profile choice");
+    auto choices = h.state()["dropdown_values"];
+    require(std::find(choices.begin(), choices.end(), Json("two")) == choices.end(), "menu offered a removed choice");
+    h.choice(nullptr);
+
+    // Removing a category definition makes its options uncategorized.
+    options.categories = nullptr;
+    define(); h.system();
+    require(!h.has("category:dynamic_after") && h.has("category:"), "undefined category was not treated as uncategorized");
+    h.choose("category:"); require(h.has("menu_dynamic"), "uncategorized option became unreachable");
+    options.categories = categories;
+    define();
+    retro_variable legacy[]{{"menu_dynamic", "different heading; one|three"}, {}};
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_VARIABLES, legacy), "switch option API");
+    h.system();
+    require(!h.has("category:dynamic_after") && h.has("category:"), "legacy registration retained v2 categories");
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_CORE_OPTIONS, nullptr), "clear menu options");
+    h.system();
+    require(!h.has("category:") && !h.has("category:dynamic_after"), "cleared options remained in the menu");
+    h.menu.stop_game(); h.frame();
+}
+
 int main(int argc, char** argv) {
     try {
         require(argc == 2, "usage: menu_tests fixture.so");
@@ -510,6 +568,7 @@ int main(int argc, char** argv) {
         h.choose("stop");
         require(!core.loaded && settings.active_game.empty(), "stop retained a loaded game/profile");
         other_system_tests(h, fixture, game);
+        dynamic_option_tests(h, fixture, game);
         directory_override_tests(h, root);
         h.main(); h.choose("settings"); h.choose("directories");
         auto replacement = root / "replacement"; fs::create_directories(replacement);

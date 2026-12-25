@@ -262,7 +262,7 @@ void Menu::add_option(const Option& option, bool per_game) {
     if (per_game) row.choices.push_back({"Default (" + friendly(settings.options.at(option.key)) + ")", {}, true});
     for (const auto& value : option.values) row.choices.push_back({friendly(value), value});
     bool temporary = settings.launch_overridden(option.key, true);
-    auto value = per_game || temporary ? settings.option_value(option.key) : settings.options.at(option.key);
+    auto value = per_game || temporary ? core.active_options.at(option.key) : settings.options.at(option.key);
     bool inherited = per_game && !settings.overridden(option.key, true) && !temporary;
     for (size_t n = 0; n < row.choices.size(); ++n)
         if ((inherited && row.choices[n].inherit) ||
