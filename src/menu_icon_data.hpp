@@ -9677,6 +9677,7 @@ inline constexpr Mapping frontend[] = {
 {"","console","console"},
 {"","controller-settings","device-gamepad-2"},
 {"","controllers","device-gamepad-2"},
+{"","core_notifications","file-text"},
 {"","cores","cpu"},
 {"","data","database"},
 {"","directories","folder"},

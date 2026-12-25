@@ -122,6 +122,7 @@ Settings::Settings(fs::path data) {
         fps = j.value("fps", false);
         pause_on_controller_disconnect = j.value("pause_on_controller_disconnect", true);
         rumble = j.value("rumble", true);
+        core_notifications = j.value("core_notifications", true);
         ds_motion_pointer = j.value("ds_motion_pointer", false);
         for (unsigned axis = 0; axis < ds_gyro_sensitivity.size(); ++axis) {
             // Preserve the earlier shared speed on both axes unless explicitly
@@ -169,6 +170,7 @@ Settings::Settings(fs::path data) {
 void Settings::write() const {
     Json j{{"cores", directory("cores").string()}, {"browse", browse.string()}, {"game_directory", game_directory.string()}, {"display", display},
             {"rumble", rumble},
+             {"core_notifications", core_notifications},
             {"ds_motion_pointer", ds_motion_pointer},
             {"ds_gyro_sensitivity_x", ds_gyro_sensitivity[0]},
             {"ds_gyro_sensitivity_y", ds_gyro_sensitivity[1]},
@@ -281,6 +283,7 @@ Json Settings::general_value(const std::string& key) const {
     if (key == "fps") return fps;
     if (key == "pause_on_controller_disconnect") return pause_on_controller_disconnect;
     if (key == "rumble") return rumble;
+    if (key == "core_notifications") return core_notifications;
     if (key == "ds_motion_pointer") return ds_motion_pointer;
     if (int axis = ds_gyro_axis(key); axis >= 0) return ds_gyro_sensitivity[axis];
     if (key == "linear") return linear;
@@ -309,6 +312,7 @@ bool Settings::launch_overridden(const std::string& key, bool option) const {
 
 Json Settings::value(const std::string& key) const {
     if (key == "rumble") return general_value(key); // A global hardware-output policy, not a game preference.
+    if (key == "core_notifications") return general_value(key);
     if (auto found = launch_frontend.find(key); found != launch_frontend.end()) return found->second;
     // Compose old profiles without rewriting their independent overrides.
     if (int port = ps1_mode_port(key); port >= 0)
@@ -329,6 +333,7 @@ void Settings::set_value(const std::string& key, const Json& new_value, bool per
         if (!valid_ds_gyro_sensitivity(new_value)) throw std::runtime_error("Invalid DS gyro sensitivity.");
     } else if (original.type() != new_value.type()) throw std::runtime_error("Invalid setting type.");
     if (key == "rumble" && per_game) throw std::runtime_error("Rumble can only be configured globally.");
+    if (key == "core_notifications" && per_game) throw std::runtime_error("Core notifications can only be configured globally.");
     if (int port = ps1_mode_port(key); port >= 0) {
         auto mode = new_value.get<std::string>();
         if (mode != "digital" && mode != "dualshock" && mode != "forced_analog")
@@ -349,6 +354,7 @@ void Settings::set_value(const std::string& key, const Json& new_value, bool per
     else if (key == "fps") fps = new_value.get<bool>();
     else if (key == "pause_on_controller_disconnect") pause_on_controller_disconnect = new_value.get<bool>();
     else if (key == "rumble") rumble = new_value.get<bool>();
+    else if (key == "core_notifications") core_notifications = new_value.get<bool>();
     else if (key == "ds_motion_pointer") ds_motion_pointer = new_value.get<bool>();
     else if (int axis = ds_gyro_axis(key); axis >= 0) ds_gyro_sensitivity[axis] = new_value.get<int>();
     else if (key == "linear") linear = new_value.get<bool>();

@@ -31,6 +31,7 @@ struct Settings {
     bool fullscreen = true, fps = false, multitap = false, linear = false;
     bool pause_on_controller_disconnect = true;
     bool rumble = true;
+    bool core_notifications = true;
     bool ds_motion_pointer = false;
     std::array<int, 2> ds_gyro_sensitivity{100, 100};
     std::string nes_multitap = "auto";

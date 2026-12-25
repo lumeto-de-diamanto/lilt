@@ -192,8 +192,28 @@ int main() {
             Settings loaded(legacy);
             check(loaded.pause_on_controller_disconnect && loaded.fps, "legacy disconnect pause default");
             check(loaded.rumble, "legacy rumble default");
+            check(loaded.value("core_notifications") == true, "legacy settings disabled core notifications");
             check(!loaded.ds_motion_pointer, "legacy motion default");
             check(loaded.ds_gyro_sensitivity == std::array<int, 2>{100, 100}, "legacy sensitivity default");
+        }
+        {
+            Settings notifications(root / "notification-settings");
+            check(notifications.general_value("core_notifications") == true, "core notifications default disabled");
+            notifications.set_value("core_notifications", false); notifications.write();
+            Settings restored(notifications.root);
+            check(restored.value("core_notifications") == false, "core notification preference was not saved");
+            auto game = root / "notification-game.rom";
+            restored.activate_game(game);
+            auto profiles = restored.profiles;
+            bool rejected = false;
+            try { restored.set_value("core_notifications", true, true); } catch (...) { rejected = true; }
+            check(rejected && restored.profiles == profiles && restored.value("core_notifications") == false,
+                  "global core notification policy accepted a game override");
+            restored.profiles[restored.active_game]["frontend"]["core_notifications"] = true;
+            check(restored.value("core_notifications") == false, "loaded game profile bypassed the global notification policy");
+            restored.set_value("core_notifications", true); restored.write();
+            Settings enabled(restored.root); enabled.activate_game(game);
+            check(enabled.value("core_notifications") == true, "core notifications could not be re-enabled");
         }
         settings.set_value("pause_on_controller_disconnect", false);
         settings.set_value("rumble", false);

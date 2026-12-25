@@ -172,6 +172,25 @@ static void hardware_test(const Frontend& app) {
     }
 }
 
+static void notification_setting_tests(const Frontend& app) {
+    auto data = app.root / "notification-data", game = app.root / "startup.notice.8888", report = app.root / "notification.json";
+    test::write(game, "fixture");
+    for (bool enabled : {false, true}) {
+        test::write(data / "settings.json", Json{{"fullscreen", false}, {"core_notifications", enabled},
+            {"profiles", {{game.string(), {{"frontend", {{"core_notifications", !enabled}}}}}}}}.dump());
+        app.run({"--core", app.fixture.string(), "--game", game.string(), "--data-dir", data.string(),
+                 "--frames", "3", "--hidden", "--report", report.string()});
+        auto stats = Json::parse(test::read(report));
+        const auto& notes = stats["menu"]["notification_details"];
+        bool displayed = std::any_of(notes.begin(), notes.end(), [](const auto& note) {
+            return note.value("source", "") == "core" && note.value("visible", false);
+        });
+        require(displayed == enabled, "startup notification ignored the saved global policy");
+        require(Json::parse(test::read(data / "settings.json"))["core_notifications"] == enabled,
+                "launch changed the saved notification policy");
+    }
+}
+
 static void overlay_and_startup_tests(const Frontend& app) {
     auto data = app.root / "overlay-data", shot = app.root / "overlay.ppm", game = app.root / "overlay.8888";
     test::write(game, "fixture");
@@ -391,6 +410,7 @@ int main(int argc, char** argv) {
         hardware_test(app);
         cli_override_tests(app);
         overlay_and_startup_tests(app);
+        notification_setting_tests(app);
         data_override_tests(app);
         directory_tests(app);
         std::cout << "PASS: frontend startup, video/audio, SRAM, timing reports, FPS visibility and directory recovery\n";

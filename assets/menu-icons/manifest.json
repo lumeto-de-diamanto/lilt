@@ -16,6 +16,7 @@
     "ds_gyro_sensitivity_y": "motion-control",
     "settings": "settings",
     "general": "settings",
+    "core_notifications": "file-text",
     "display": "device-desktop",
     "directories": "folder",
     "keyboard-mapping": "keyboard",

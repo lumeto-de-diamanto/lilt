@@ -131,6 +131,7 @@ void Menu::apply_settings(bool controllers) {
         applied_fullscreen = fullscreen;
     }
     input.set_rumble_enabled(settings.rumble);
+    core.set_notifications_enabled(settings.core_notifications);
     if (!settings.value("ds_motion_pointer").get<bool>()) input.set_motion_enabled(false);
     if (core.loaded) {
         core.refresh_options();
@@ -542,6 +543,8 @@ void Menu::rebuild() {
             if (!per_game) add_navigation("directories", "Directories", "Choose core, game and data locations.", Page::Directories);
             if (!per_game) add_navigation("controller-settings", "Controllers",
                 "Configure rumble, disconnect behavior and keyboard input.", Page::ControllerSettings);
+            if (!per_game) add_frontend("core_notifications", "Show core notifications",
+                "Show on-screen messages from emulation cores. Lilt alerts and core logging are unaffected.", false);
             break;
         case Page::ControllerSettings:
             title = "Controller settings";
@@ -1243,6 +1246,9 @@ void Menu::draw() {
 }
 
 void Menu::draw_notifications() {
+    core.set_notifications_enabled(settings.core_notifications);
+    if (!settings.core_notifications)
+        std::erase_if(notifications, [](const auto& n) { return n.from_core; });
     auto& io = ImGui::GetIO();
     if (io.DisplaySize.x <= 0 || io.DisplaySize.y <= 0) return;
     update_layout();

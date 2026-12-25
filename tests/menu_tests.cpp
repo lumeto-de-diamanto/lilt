@@ -611,6 +611,45 @@ static void core_notification_tests(MenuHarness& h, const fs::path& fixture, con
                 "empty message damaged subsequent logging");
     }
 
+    // A global preference suppresses only core OSD messages, not frontend alerts
+    // or the core's log output. Disabled messages must not replay when enabled.
+    h.main(); h.choose("settings");
+    require(h.has("core_notifications"), "global core notification toggle is missing");
+    h.choose("core_notifications"); h.choice(false);
+    require(Settings(h.settings.root).value("core_notifications") == false, "menu did not save the notification preference");
+    auto config = h.settings.config;
+    h.settings.config = h.settings.root / "blocked-notification-write"; fs::create_directory(h.settings.config);
+    h.choose("core_notifications"); h.choice(true);
+    h.settings.config = config;
+    require(h.settings.value("core_notifications") == false && Settings(h.settings.root).value("core_notifications") == false,
+            "failed menu save changed the notification policy");
+    retro_message disabled_legacy{"arbitrary suppressed legacy notice", 120};
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &disabled_legacy), "accept disabled legacy notification");
+    {
+        CaptureLog log(h.settings.root);
+        retro_message_ext disabled{"arbitrary suppressed core warning", 3000, 7, RETRO_LOG_WARN,
+                                   RETRO_MESSAGE_TARGET_ALL, RETRO_MESSAGE_TYPE_NOTIFICATION, -1};
+        require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &disabled) && !log.text().empty(),
+                "disabling core notifications suppressed core logging");
+    }
+    auto frontend_count = notices(h);
+    h.menu.notify("an unrelated frontend alert", true); h.frame();
+    require(messages().empty() && notices(h) > frontend_count, "notification toggle hid frontend alerts or left core notices");
+    h.choose("core_notifications"); h.choice(true);
+    require(messages().empty(), "re-enabling notifications replayed suppressed messages");
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &single), "submit re-enabled core notification");
+    h.frame(); require(messages().size() == 1, "re-enabling did not restore core notifications");
+    h.choose("core_notifications"); h.choice(false);
+    require(messages().empty() && notices(h) > 0, "disabling did not clear active core notifications selectively");
+    h.choose("core_notifications");
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &single), "accept suppressed pending notification");
+    h.choice(true);
+    require(messages().empty() && Settings(h.settings.root).value("core_notifications") == true,
+            "pending disabled messages leaked through or enabling did not persist");
+    h.display(true);
+    require(!h.has("core_notifications"), "notification policy was exposed as a per-game preference");
+    h.main(); h.choose("resume");
+
     // Important messages must remain visible when lower-priority notices flood in.
     retro_message_ext important{"arbitrary important notice", 3000, 1000, RETRO_LOG_ERROR, RETRO_MESSAGE_TARGET_OSD,
                                 RETRO_MESSAGE_TYPE_PROGRESS, -1};

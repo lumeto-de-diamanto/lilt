@@ -148,6 +148,7 @@ struct Core {
     std::string system_dir, save_dir, content_dir, core_path, game_path;
     std::string callback_error;
     std::mutex notification_mutex;
+    bool notifications_enabled = true; // Protected by notification_mutex, including worker-thread submissions.
     std::deque<CoreNotification> pending_notifications;
     std::vector<char> content;
     std::vector<Option> options;
@@ -189,6 +190,7 @@ struct Core {
     std::string input_label(unsigned input) const;
     void register_options(std::vector<Option> definitions, std::vector<OptionCategory> groups = {});
     void post_notification(CoreNotification notification);
+    void set_notifications_enabled(bool enabled);
     std::deque<CoreNotification> take_notifications();
     bool environment(unsigned command, void* data);
     static bool environment_cb(unsigned command, void* data) noexcept;
