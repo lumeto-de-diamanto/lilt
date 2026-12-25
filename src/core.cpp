@@ -142,7 +142,7 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
     options_dirty = false; updating_options = false; controllers_dirty = false;
     settings.activate_game(game);
     info = {}; av = {}; frame_time = {}; buffer_status = {}; display_callback = {}; disk = {};
-    callback_error.clear(); message.clear(); input.keyboard = {};
+    callback_error.clear(); input.keyboard = {};
     input.key_pulses.fill(0);
     shutdown_requested = false; frames = video_frames = 0; last_frame_ns = 0; saves_valid = false;
     video.clear_frame();
@@ -539,6 +539,27 @@ void Core::log(retro_log_level level, const char* format, ...) {
     va_end(args);
 }
 
+void Core::post_notification(CoreNotification notification) {
+    if (notification.text.empty() || !notification.duration) return;
+    // Cores may report loading progress from worker threads. Own the text and
+    // hand it to the UI without calling any UI code from a core callback.
+    std::lock_guard lock(notification_mutex);
+    if (pending_notifications.size() >= 128) {
+        auto lowest = std::min_element(pending_notifications.begin(), pending_notifications.end(),
+            [](const auto& a, const auto& b) { return a.priority < b.priority; });
+        if (lowest->priority > notification.priority) return;
+        pending_notifications.erase(lowest);
+    }
+    pending_notifications.push_back(std::move(notification));
+}
+
+std::deque<CoreNotification> Core::take_notifications() {
+    std::lock_guard lock(notification_mutex);
+    std::deque<CoreNotification> result;
+    result.swap(pending_notifications);
+    return result;
+}
+
 bool Core::environment(unsigned cmd, void* data) {
     switch (cmd) {
         case RETRO_ENVIRONMENT_GET_LOG_INTERFACE:
@@ -779,10 +800,25 @@ bool Core::environment(unsigned cmd, void* data) {
         }
         case RETRO_ENVIRONMENT_GET_MESSAGE_INTERFACE_VERSION:
             *static_cast<unsigned*>(data) = 1; return true;
-        case RETRO_ENVIRONMENT_SET_MESSAGE:
-            std::cerr << "Core message: " << static_cast<retro_message*>(data)->msg << '\n'; return true;
-        case RETRO_ENVIRONMENT_SET_MESSAGE_EXT:
-            std::cerr << "Core message: " << static_cast<retro_message_ext*>(data)->msg << '\n'; return true;
+        case RETRO_ENVIRONMENT_SET_MESSAGE: {
+            if (!data) return false;
+            auto message = static_cast<const retro_message*>(data);
+            if (!message->msg || !*message->msg) return true;
+            log(RETRO_LOG_INFO, "Core message: %s\n", message->msg);
+            post_notification({message->msg, message->frames, 0, RETRO_LOG_INFO, true});
+            return true;
+        }
+        case RETRO_ENVIRONMENT_SET_MESSAGE_EXT: {
+            if (!data) return false;
+            auto message = static_cast<const retro_message_ext*>(data);
+            if (!message->msg || !*message->msg) return true;
+            if (message->target == RETRO_MESSAGE_TARGET_ALL || message->target == RETRO_MESSAGE_TARGET_LOG)
+                log(message->level, "Core message: %s\n", message->msg);
+            if (message->target == RETRO_MESSAGE_TARGET_ALL || message->target == RETRO_MESSAGE_TARGET_OSD)
+                // Type/progress are hints: use ordinary notifications for all types.
+                post_notification({message->msg, message->duration, message->priority, message->level});
+            return true;
+        }
         case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: {
             disk = {};
             auto d = static_cast<retro_disk_control_callback*>(data);

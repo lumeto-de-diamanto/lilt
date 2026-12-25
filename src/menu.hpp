@@ -49,7 +49,18 @@ private:
         int choice = 0;
     };
     struct Dropdown { Row row; int selected = 0, scroll = 0; ImVec4 bounds{}; };
-    struct Notification { std::string text; bool error; double expires; int player = -1; };
+    struct Notification {
+        std::string text;
+        bool error;
+        double expires;
+        int player = -1;
+        bool from_core = false;
+        unsigned priority = 0;
+        retro_log_level level = RETRO_LOG_INFO;
+        ImVec4 bounds{}, text_bounds{};
+        unsigned line_count = 0;
+        bool visible = false;
+    };
     Settings& settings;
     Video& video;
     Input& input;
@@ -91,6 +102,7 @@ private:
     void choose_directory(const std::string&);
     void launch(const fs::path&);
     void report_error(const std::string&, const std::exception&);
+    void enqueue_notification(Notification notification);
     void check_batteries();
     void battery_update(SDL_JoystickID, SDL_PowerState, int percent);
     void add_back();

@@ -1,6 +1,12 @@
 #include "menu_harness.hpp"
+#include <fcntl.h>
 #include <iostream>
 
+static std::optional<Uint64> notification_clock;
+extern "C" Uint64 SDLCALL __real_SDL_GetTicksNS();
+extern "C" Uint64 SDLCALL __wrap_SDL_GetTicksNS() {
+    return notification_clock ? *notification_clock : __real_SDL_GetTicksNS();
+}
 static std::map<SDL_JoystickID, std::pair<SDL_PowerState, int>> power_reports;
 extern "C" SDL_PowerState SDLCALL __real_SDL_GetGamepadPowerInfo(SDL_Gamepad*, int*);
 extern "C" SDL_PowerState SDLCALL __wrap_SDL_GetGamepadPowerInfo(SDL_Gamepad* pad, int* percent) {
@@ -473,6 +479,167 @@ static void directory_override_tests(MenuHarness& h, const fs::path& root) {
     h.main();
 }
 
+static void core_notification_tests(MenuHarness& h, const fs::path& fixture, const fs::path& game) {
+    notification_clock = __real_SDL_GetTicksNS();
+    struct ClockGuard { ~ClockGuard() { notification_clock.reset(); } } clock;
+    auto advance = [&](unsigned milliseconds) {
+        *notification_clock += Uint64(milliseconds) * 1000000;
+        h.frame();
+    };
+    auto messages = [&] {
+        Json result = Json::array();
+        auto state = h.state();
+        for (const auto& message : state["notification_details"])
+            if (message.value("source", "") == "core") result.push_back(message);
+        return result;
+    };
+    auto fits = [&](const Json& message) {
+        require(message["visible"].get<bool>(), "core notification was not displayed");
+        auto bounds = message["bounds"], text = message["text_bounds"];
+        auto size = ImGui::GetIO().DisplaySize;
+        require(bounds[0].get<float>() >= 0 && bounds[1].get<float>() >= 0 &&
+                bounds[2].get<float>() <= size.x && bounds[3].get<float>() <= size.y &&
+                text[0].get<float>() >= bounds[0].get<float>() && text[1].get<float>() >= bounds[1].get<float>() &&
+                text[2].get<float>() <= bounds[2].get<float>() && text[3].get<float>() <= bounds[3].get<float>(),
+                "core notification text was clipped or outside the viewport");
+        require(std::abs((text[1].get<float>() + text[3].get<float>()) -
+                         (bounds[1].get<float>() + bounds[3].get<float>())) <= 1.1f,
+                "notification text block was not vertically centered");
+    };
+    struct CaptureLog {
+        fs::path path;
+        int previous = -1;
+        explicit CaptureLog(const fs::path& root) : path(root / "core-message.log") {
+            fflush(stderr);
+            int output = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            require(output >= 0, "open private log capture");
+            previous = dup(STDERR_FILENO);
+            bool redirected = previous >= 0 && dup2(output, STDERR_FILENO) >= 0;
+            close(output);
+            if (!redirected) {
+                if (previous >= 0) close(previous);
+                throw std::runtime_error("redirect core log");
+            }
+        }
+        ~CaptureLog() { fflush(stderr); dup2(previous, STDERR_FILENO); close(previous); }
+        std::string text() const { fflush(stderr); return test::read(path); }
+    };
+    advance(60000); // Expire unrelated frontend notifications without waiting.
+    h.core.load(fixture, game); h.core.run(); h.main(); h.choose("resume");
+    h.menu.notify("arbitrary frontend notice");
+    retro_message_ext single{"an unrelated single-line core notice", 3000, 0, RETRO_LOG_INFO,
+                             RETRO_MESSAGE_TARGET_OSD, RETRO_MESSAGE_TYPE_NOTIFICATION, -1};
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &single), "submit single-line core notification");
+    h.frame();
+    auto single_line_messages = messages();
+    require(single_line_messages.size() == 1, "single-line core notification was not displayed");
+    fits(single_line_messages[0]);
+    auto single_line_state = h.state();
+    for (const auto& notice : single_line_state["notification_details"]) fits(notice);
+    advance(60000);
+    auto navigation = h.navigation();
+    {
+        char text[] = "arbitrary first line\nan unrelated second line";
+        retro_message legacy{text, 120};
+        require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &legacy), "submit legacy core message");
+        text[0] = '\0'; // The core owns this storage only until the callback returns.
+    }
+    h.frame();
+    auto current = messages();
+    require(current.size() == 1 && !current[0]["text"].get<std::string>().empty() &&
+            !current[0]["error"].get<bool>() && current[0]["player"] == -1 &&
+            current[0]["line_count"].get<unsigned>() >= 2, "legacy notification was lost, misattributed or flattened");
+    fits(current[0]);
+    require(!h.menu.menu && !h.core.audio.muted && h.navigation() == navigation,
+            "core notification interrupted gameplay or navigation");
+    advance(2000);
+    require(messages().size() == 1, "legacy frame lifetime ignored the core's frame rate");
+    advance(200);
+    require(messages().empty(), "legacy notification did not expire");
+
+    {
+        std::string text = std::string(180, 'W') + "\nwith an unrelated second line";
+        retro_message_ext extended{text.c_str(), 1500, 11, RETRO_LOG_WARN, RETRO_MESSAGE_TARGET_OSD,
+                                   RETRO_MESSAGE_TYPE_NOTIFICATION, -1};
+        CaptureLog log(h.settings.root);
+        require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &extended), "submit extended core message");
+        require(log.text().empty(), "OSD-only message leaked to the log");
+        text[0] = '\0'; extended.duration = 0; extended.level = RETRO_LOG_DEBUG;
+    }
+    h.frame(); current = messages();
+    require(current.size() == 1 && current[0]["error"].get<bool>() &&
+            current[0]["level"] == RETRO_LOG_WARN && current[0]["priority"] == 11 &&
+            !current[0]["text"].get<std::string>().empty(), "extended notification metadata was not preserved");
+    fits(current[0]);
+    int original_w = 0, original_h = 0;
+    SDL_GetWindowSize(h.video.window, &original_w, &original_h);
+    for (auto [width, height] : {std::pair{640, 360}, {360, 640}}) {
+        require(SDL_SetWindowSize(h.video.window, width, height) && SDL_SyncWindow(h.video.window), "resize notification viewport");
+        h.frame(); current = messages();
+        require(current.size() == 1 && current[0]["line_count"].get<unsigned>() >= 2,
+                "resizing lost a multiline core notification");
+        fits(current[0]);
+    }
+    require(SDL_SetWindowSize(h.video.window, original_w, original_h) && SDL_SyncWindow(h.video.window),
+            "restore notification viewport");
+    h.frame();
+    advance(1499); require(messages().size() == 1, "extended notification expired before its requested duration");
+    advance(2); require(messages().empty(), "extended millisecond lifetime was ignored");
+
+    for (auto target : {RETRO_MESSAGE_TARGET_LOG, RETRO_MESSAGE_TARGET_ALL}) {
+        retro_message_ext extended{"arbitrary information", 2000, 1, RETRO_LOG_INFO, target,
+                                   RETRO_MESSAGE_TYPE_NOTIFICATION_ALT, -1};
+        {
+            CaptureLog log(h.settings.root);
+            require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &extended), "submit routed core message");
+            require(!log.text().empty(), "core message was not sent to its log target");
+        }
+        h.frame();
+        require(messages().empty() == (target == RETRO_MESSAGE_TARGET_LOG), "incorrect core notification target routing");
+        advance(2001);
+    }
+    for (const char* text : {static_cast<const char*>(nullptr), ""}) {
+        retro_message empty{text, 120};
+        require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &empty), "ignore empty legacy core message");
+    }
+    h.frame(); require(messages().empty(), "empty legacy message created a notification");
+    {
+        CaptureLog log(h.settings.root);
+        retro_message_ext extended{"arbitrary log after an empty message", 0, 0, RETRO_LOG_INFO,
+                                   RETRO_MESSAGE_TARGET_LOG, RETRO_MESSAGE_TYPE_NOTIFICATION, -1};
+        require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &extended) && !log.text().empty(),
+                "empty message damaged subsequent logging");
+    }
+
+    // Important messages must remain visible when lower-priority notices flood in.
+    retro_message_ext important{"arbitrary important notice", 3000, 1000, RETRO_LOG_ERROR, RETRO_MESSAGE_TARGET_OSD,
+                                RETRO_MESSAGE_TYPE_PROGRESS, -1};
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &important), "submit important core message");
+    for (unsigned n = 0; n < 256; ++n) {
+        auto text = "arbitrary background notice " + std::to_string(n);
+        retro_message_ext low{text.c_str(), 3000, 0, RETRO_LOG_INFO, RETRO_MESSAGE_TARGET_OSD,
+                              RETRO_MESSAGE_TYPE_STATUS, -1};
+        require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &low), "submit background core message");
+    }
+    h.frame(); current = messages();
+    auto important_notice = std::find_if(current.begin(), current.end(), [](const auto& notice) { return notice["priority"] == 1000; });
+    require(important_notice != current.end(), "important core notification was discarded");
+    fits(*important_notice);
+    advance(3001); require(messages().empty(), "core notifications remained after expiration");
+
+    h.menu.stop_game(); h.frame();
+    auto failed_game = game.parent_path() / "failed.notice-fail"; test::write(failed_game, "fixture");
+    bool failed = false;
+    try { h.core.load(fixture, failed_game); } catch (const std::exception&) { failed = true; }
+    require(failed && !h.core.loaded, "fixture load failure was not propagated");
+    h.main(); current = messages();
+    require(!current.empty() && current.back()["error"].get<bool>(), "failed core load lost its notification");
+    fits(current.back());
+    h.menu.stop_game(); h.frame();
+    require(!messages().empty(), "stopping an unloaded core erased its error notification");
+    advance(60000); require(messages().empty(), "failed-load notification did not expire");
+}
+
 static void disk_unregister_tests(MenuHarness& h, const fs::path& fixture, const fs::path& game) {
     h.core.load(fixture, game);
     auto extended = h.core.disk;
@@ -603,6 +770,7 @@ int main(int argc, char** argv) {
         other_system_tests(h, fixture, game);
         dynamic_option_tests(h, fixture, game);
         disk_unregister_tests(h, fixture, game);
+        core_notification_tests(h, fixture, game);
         directory_override_tests(h, root);
         h.main(); h.choose("settings"); h.choose("directories");
         auto replacement = root / "replacement"; fs::create_directories(replacement);

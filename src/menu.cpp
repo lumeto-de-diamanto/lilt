@@ -75,8 +75,21 @@ void Menu::battery_update(SDL_JoystickID id, SDL_PowerState state, int percent) 
 }
 
 void Menu::notify(const std::string& text, bool error, int player) {
-    notifications.push_back({text, error, now() + (error ? 8 : 4),
-                             player >= 0 && player < int(input.pads.size()) ? player : -1});
+    Notification notification{text, error, now() + (error ? 8 : 4),
+                              player >= 0 && player < int(input.pads.size()) ? player : -1};
+    notification.priority = error ? 3 : 0;
+    notification.level = error ? RETRO_LOG_ERROR : RETRO_LOG_INFO;
+    enqueue_notification(std::move(notification));
+}
+
+void Menu::enqueue_notification(Notification notification) {
+    if (notifications.size() >= 128) {
+        auto lowest = std::min_element(notifications.begin(), notifications.end(),
+            [](const auto& a, const auto& b) { return a.priority < b.priority; });
+        if (lowest->priority > notification.priority) return;
+        notifications.erase(lowest);
+    }
+    notifications.push_back(std::move(notification));
 }
 
 void Menu::report_error(const std::string& message, const std::exception& error) {
@@ -1233,23 +1246,62 @@ void Menu::draw_notifications() {
     auto& io = ImGui::GetIO();
     if (io.DisplaySize.x <= 0 || io.DisplaySize.y <= 0) return;
     update_layout();
+    double time = now();
+    std::erase_if(notifications, [time](const auto& n) { return n.expires <= time; });
+    // Do not clear pending messages on unload: a core may stop precisely to
+    // explain a load error. Their display lifetime begins when the UI gets them.
+    for (auto& message : core.take_notifications()) {
+        double fps = std::isfinite(core.av.timing.fps) && core.av.timing.fps > 0 ? core.av.timing.fps : 60;
+        double duration = message.frame_duration ? message.duration / fps : message.duration / 1000.0;
+        Notification notification{std::move(message.text), message.level >= RETRO_LOG_WARN, time + duration};
+        notification.from_core = true;
+        notification.priority = message.priority;
+        notification.level = message.level;
+        enqueue_notification(std::move(notification));
+    }
     auto* d = ImGui::GetForegroundDrawList();
-    std::erase_if(notifications, [](const auto& n) { return n.expires <= now(); });
-    float y = layout.viewport_bottom - 70;
+    std::vector<Notification*> ordered;
+    for (auto it = notifications.rbegin(); it != notifications.rend(); ++it) {
+        it->visible = false;
+        ordered.push_back(&*it);
+    }
+    std::stable_sort(ordered.begin(), ordered.end(), [](const auto* a, const auto* b) { return a->priority > b->priority; });
+    float bottom = layout.viewport_bottom - 26;
+    float top = -layout.oy / scale + 24;
     float x = layout.left + 32;
     float max_width = std::min(1100.f, layout.right - layout.left - 64);
-    for (auto it = notifications.rbegin(); it != notifications.rend() && y >= 24; ++it, y -= 53) {
+    constexpr float text_size = 13;
+    auto face = text_font(text_size, true);
+    for (auto* notification : ordered) {
+        auto& n = *notification;
+        if (bottom - top < 44) break;
         // Reserve the complete badge before clipping an unusually long device
         // name. Never infer slot metadata from arbitrary notification text.
-        float badge_width = it->player >= 0 ?
-            player_badge_width(unsigned(it->player), 13) + 10 / layout.x_scale : 0;
-        float width = std::clamp(badge_width + text_width(it->text, 13, true) + 40,
+        float badge_width = n.player >= 0 ?
+            player_badge_width(unsigned(n.player), text_size) + 10 / layout.x_scale : 0;
+        float width = std::clamp(badge_width + text_width(n.text, text_size, true) + 40,
                                  std::min(300.f, max_width), max_width);
-        rect(d, x, y, width, 44, it->error ? MenuPalette::error : MenuPalette::notice);
-        d->AddRect(point(x, y), point(x + width, y + 44),
-                   it->error ? MenuPalette::error_border : MenuPalette::notice_border, 8 * scale);
-        if (it->player >= 0) player_badge(d, x + 18, y, 44, unsigned(it->player), 13);
-        boxed_text(d, x + 18 + badge_width, y, width - 34 - badge_width, 44, it->text, 13, ink, true);
+        float wrap = (width - 36 - badge_width) * scale * layout.x_scale;
+        auto measured = face->CalcTextSizeA(text_size * scale, FLT_MAX, wrap, n.text.c_str());
+        float height = std::max(44.f, measured.y / scale + 24);
+        height = std::min(height, bottom - top);
+        float y = bottom - height;
+        auto first = point(x, y), last = point(x + width, bottom);
+        n.bounds = {first.x, first.y, last.x, last.y};
+        n.line_count = std::max(1u, unsigned(std::ceil(measured.y / (text_size * scale))));
+        n.visible = true;
+        rect(d, x, y, width, height, n.error ? MenuPalette::error : MenuPalette::notice);
+        d->AddRect(first, last, n.error ? MenuPalette::error_border : MenuPalette::notice_border, 8 * scale);
+        if (n.player >= 0) player_badge(d, x + 18, y, height, unsigned(n.player), text_size);
+        // Use the same font, pixel alignment and centered block layout for
+        // frontend and core messages, including wrapped/multiline text.
+        auto position = point(x + 18 + badge_width, y), end = point(x + width - 18, bottom);
+        position.y = std::round(first.y + std::max(0.f, (last.y - first.y - measured.y) / 2));
+        n.text_bounds = {position.x, position.y, position.x + measured.x, position.y + measured.y};
+        d->PushClipRect({position.x, first.y}, end, true);
+        d->AddText(face, text_size * scale, position, ink, n.text.c_str(), nullptr, wrap);
+        d->PopClipRect();
+        bottom = y - 9;
     }
 }
 
@@ -1280,7 +1332,12 @@ Json Menu::diagnostics() const {
     Json lifetimes = Json::array(), notices = Json::array();
     for (const auto& notification : notifications) {
         lifetimes.push_back(notification.expires - now());
-        notices.push_back({{"text", notification.text}, {"error", notification.error}, {"player", notification.player}});
+        notices.push_back({{"text", notification.text}, {"error", notification.error}, {"player", notification.player},
+            {"source", notification.from_core ? "core" : "frontend"}, {"priority", notification.priority},
+            {"level", notification.level}, {"visible", notification.visible}, {"line_count", notification.line_count},
+            {"bounds", {notification.bounds.x, notification.bounds.y, notification.bounds.z, notification.bounds.w}},
+            {"text_bounds", {notification.text_bounds.x, notification.text_bounds.y,
+                             notification.text_bounds.z, notification.text_bounds.w}}});
     }
     return {{"title", title}, {"trail", trail}, {"breadcrumbs", breadcrumbs()},
             {"rows", labels}, {"ids", ids}, {"values", values}, {"enabled", enabled}, {"players", players},

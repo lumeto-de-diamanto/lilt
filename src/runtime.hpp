@@ -7,7 +7,9 @@
 #include <libretro.h>
 #include <array>
 #include <atomic>
+#include <deque>
 #include <functional>
+#include <mutex>
 #include <set>
 
 struct Video {
@@ -120,6 +122,13 @@ struct Option {
 
 struct OptionCategory { std::string key, title, description; };
 
+struct CoreNotification {
+    std::string text;
+    unsigned duration = 0, priority = 0;
+    retro_log_level level = RETRO_LOG_INFO;
+    bool frame_duration = false;
+};
+
 struct Core {
     static Core* current; // libretro callbacks have no userdata; one core per process.
     Settings& settings;
@@ -137,7 +146,9 @@ struct Core {
     retro_disk_control_ext_callback disk{};
     fs::path path, game;
     std::string system_dir, save_dir, content_dir, core_path, game_path;
-    std::string message, callback_error;
+    std::string callback_error;
+    std::mutex notification_mutex;
+    std::deque<CoreNotification> pending_notifications;
     std::vector<char> content;
     std::vector<Option> options;
     std::vector<OptionCategory> categories;
@@ -177,6 +188,8 @@ struct Core {
     void poll_pointer();
     std::string input_label(unsigned input) const;
     void register_options(std::vector<Option> definitions, std::vector<OptionCategory> groups = {});
+    void post_notification(CoreNotification notification);
+    std::deque<CoreNotification> take_notifications();
     bool environment(unsigned command, void* data);
     static bool environment_cb(unsigned command, void* data) noexcept;
     static void log(retro_log_level level, const char* format, ...);
