@@ -33,10 +33,15 @@ are also recognized. Keep game basenames unchanged.
 
 ```sh
 ctest --test-dir build --output-on-failure
-python3 tests/smoke.py --build build
+# Run only the frontend smoke test:
+ctest --test-dir build -R '^smoke$' --output-on-failure
 ```
 
-The smoke suite needs a working OpenGL display (or `xvfb-run`).
+All tests are written in C++. With `xvfb-run` installed when configuring the
+build, CTest also registers the isolated OpenGL/runtime, menu, pointer, multitap,
+and frontend smoke suites. They use private data directories, dummy audio, and
+virtual controllers; the smoke host uses the frontend's real entry point with
+physical-controller access blocked only in the test build.
 
 ## Caveats
 

@@ -1,0 +1,273 @@
+// Exercise the frontend entry point with synthetic content and private data.
+#include "test_support.hpp"
+#include <nlohmann/json.hpp>
+#include <algorithm>
+#include <array>
+#include <cerrno>
+#include <cmath>
+#include <fcntl.h>
+#include <iostream>
+#include <sstream>
+#include <sys/wait.h>
+#include <vector>
+
+namespace fs = std::filesystem;
+using Json = nlohmann::json;
+using test::require;
+
+struct Image {
+    int width = 0, height = 0;
+    std::vector<unsigned char> pixels;
+    explicit Image(const fs::path& file) {
+        std::ifstream input(file, std::ios::binary);
+        std::string format; int maximum = 0;
+        input >> format >> width >> height >> maximum;
+        require(format == "P6" && width > 0 && height > 0 && maximum == 255, "invalid screenshot format");
+        input.get();
+        pixels.resize(size_t(width) * height * 3);
+        require(bool(input.read(reinterpret_cast<char*>(pixels.data()), pixels.size())), "truncated screenshot");
+    }
+    std::array<unsigned char, 3> pixel(int x, int y) const {
+        require(x >= 0 && x < width && y >= 0 && y < height, "sample outside screenshot");
+        auto offset = (size_t(y) * width + x) * 3;
+        return {pixels[offset], pixels[offset + 1], pixels[offset + 2]};
+    }
+};
+
+struct Frontend {
+    fs::path executable, fixture, root;
+    void run(std::vector<std::string> arguments, bool success = true,
+             const std::map<std::string, std::string>& environment = {}) const {
+        arguments.insert(arguments.begin(), executable.string());
+        auto log = root / "child.log";
+        auto pid = fork();
+        require(pid >= 0, "start frontend process");
+        if (pid == 0) {
+            int output = open(log.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+            if (output < 0 || dup2(output, STDOUT_FILENO) < 0 || dup2(output, STDERR_FILENO) < 0) _exit(126);
+            close(output);
+            for (const auto& [key, value] : environment)
+                if (setenv(key.c_str(), value.c_str(), 1) != 0) _exit(126);
+            std::vector<char*> argv;
+            for (auto& arg : arguments) argv.push_back(arg.data());
+            argv.push_back(nullptr);
+            alarm(30);
+            execv(executable.c_str(), argv.data());
+            _exit(127);
+        }
+        int status = 0;
+        while (waitpid(pid, &status, 0) < 0) require(errno == EINTR, "wait for frontend process");
+        require(WIFEXITED(status) && (success ? WEXITSTATUS(status) == 0 : WEXITSTATUS(status) != 0),
+                "unexpected frontend termination:\n" + test::read(log));
+    }
+    Json menu(const fs::path& data = {}, const std::map<std::string, std::string>& environment = {}) const {
+        auto report = root / "menu-report.json";
+        std::vector<std::string> args{"--ui-frames", "3", "--hidden", "--report", report.string()};
+        if (!data.empty()) args.insert(args.end(), {"--data-dir", data.string()});
+        run(args, true, environment);
+        return Json::parse(test::read(report));
+    }
+};
+
+static void color(const Image& image, bool green) {
+    for (auto [x, y] : {std::pair{image.width / 2, image.height / 2},
+                       std::pair{image.width / 3, image.height / 3},
+                       std::pair{image.width * 2 / 3, image.height * 2 / 3}}) {
+        auto pixel = image.pixel(x, y);
+        require(pixel[green ? 1 : 0] > 245 && pixel[green ? 0 : 1] < 10 && pixel[2] < 10,
+                "frontend changed a synthetic frame's pixel format/color");
+    }
+}
+
+static void trace(const fs::path& file, const Json& report) {
+    std::istringstream input(test::read(file));
+    std::string line;
+    require(bool(std::getline(input, line)), "missing timing trace header");
+    std::vector<std::string> fields;
+    std::istringstream header(line);
+    for (std::string field; std::getline(header, field, ',');) fields.push_back(field);
+    unsigned rows = 0;
+    double first = 0, last = 0;
+    while (std::getline(input, line)) {
+        std::istringstream record(line);
+        std::map<std::string, double> values;
+        size_t column = 0;
+        for (std::string value; std::getline(record, value, ','); ++column) {
+            require(column < fields.size(), "trace row has extra columns");
+            auto number = std::stod(value);
+            require(std::isfinite(number) && number >= 0, "invalid timing sample");
+            values[fields[column]] = number;
+        }
+        require(column == fields.size(), "trace row is incomplete");
+        require(std::abs(values.at("target_ms") - 1000 / report["core_fps"].get<double>()) < .001,
+                "scheduler did not follow the core frame rate");
+        if (!rows) first = values.at("elapsed_s");
+        last = values.at("elapsed_s"); ++rows;
+    }
+    require(rows == report["frames"] && last > first, "trace did not cover the executed frames");
+}
+
+static void software_tests(const Frontend& app) {
+    for (const char* extension : {"8888", "565", "1555"}) {
+        auto game = app.root / (std::string("color.") + extension);
+        auto data = app.root / extension;
+        auto shot = app.root / "software.ppm", report = app.root / "software.json", timing = app.root / "timing.csv";
+        test::write(game, "fixture");
+        std::vector<std::string> command{
+            "--core", app.fixture.string(), "--game", game.string(), "--data-dir", data.string(),
+            "--frames", "5", "--hidden", "--screenshot", shot.string(), "--report", report.string(),
+            "--frame-trace", timing.string()};
+        app.run(command);
+        color(Image(shot), false);
+        auto stats = Json::parse(test::read(report));
+        require(stats["frames"] == 5 && stats["video_callbacks"] == stats["frames"] &&
+                stats["audio_frames"].get<uint64_t>() > 0 && !stats["cursor_visible"].get<bool>(),
+                "bounded gameplay did not run audio/video or hid its cursor incorrectly");
+        auto geometry = stats["video_geometry"], rect = geometry["presented_rect_px"];
+        require(rect["x"].get<double>() >= -.01 && rect["y"].get<double>() >= -.01 &&
+                rect["x"].get<double>() + rect["width"].get<double>() <= stats["window_width_px"].get<double>() + .01 &&
+                rect["y"].get<double>() + rect["height"].get<double>() <= stats["window_height_px"].get<double>() + .01 &&
+                std::abs(rect["width"].get<double>() / rect["height"].get<double>() - 4. / 3) < .001,
+                "presented image escaped the viewport or changed aspect");
+        trace(timing, stats);
+        for (const auto& phase : stats["frame_phases"])
+            require(phase["max_ms"] >= phase["p99_ms"] && phase["p99_ms"].get<double>() >= 0,
+                    "invalid timing diagnostics");
+        std::vector<fs::path> saves;
+        for (const auto& file : fs::recursive_directory_iterator(data / "saves"))
+            if (file.is_regular_file() && file.path().extension() == ".srm") saves.push_back(file.path());
+        require(saves.size() == 1, "fixture SRAM was not saved");
+        auto memory = test::read(saves.front());
+        require(memory.size() > 20 && static_cast<unsigned char>(memory[0]) == 42, "core SRAM marker missing");
+        memory[20] = char(173); test::write(saves.front(), memory);
+        auto green = command; green.insert(green.end(), {"--option", "fixture_color=green"});
+        app.run(green); color(Image(shot), true);
+        require(static_cast<unsigned char>(test::read(saves.front())[20]) == 173, "reload lost unrelated SRAM");
+        std::string mismatched(23, char(91));
+        test::write(saves.front(), mismatched);
+        app.run(command, false);
+        require(test::read(saves.front()) == mismatched, "failed load overwrote mismatched SRAM");
+    }
+}
+
+static void hardware_test(const Frontend& app) {
+    auto game = app.root / "hardware.hw", shot = app.root / "hardware.ppm", report = app.root / "hardware.json";
+    test::write(game, "fixture");
+    app.run({"--core", app.fixture.string(), "--game", game.string(), "--data-dir", (app.root / "hardware").string(),
+             "--frames", "5", "--hidden", "--screenshot", shot.string(), "--report", report.string()});
+    auto stats = Json::parse(test::read(report));
+    require(stats["hardware"].get<bool>(), "hardware fixture did not negotiate hardware rendering");
+    Image image(shot);
+    auto rect = stats["video_geometry"]["presented_rect_px"];
+    int left = int(std::ceil(rect["x"].get<double>() - .5));
+    int right = int(std::ceil(rect["x"].get<double>() + rect["width"].get<double>() - .5)) - 1;
+    int top = int(std::ceil(rect["y"].get<double>() - .5));
+    int bottom = int(std::ceil(rect["y"].get<double>() + rect["height"].get<double>() - .5)) - 1;
+    for (auto [x, y] : {std::pair{left, (top * 3 + bottom) / 4}, {right, (top * 3 + bottom) / 4},
+                       {(left + right) / 2, top}, {(left + right) / 2, bottom}}) {
+        bool green = y < (top + bottom) / 2;
+        auto pixel = image.pixel(x, y);
+        require(pixel[green ? 1 : 0] > 245 && pixel[green ? 0 : 1] < 10 && pixel[2] < 10,
+                "hardware origin or active-frame boundary is corrupted");
+    }
+}
+
+static void overlay_and_startup_tests(const Frontend& app) {
+    auto data = app.root / "overlay-data", shot = app.root / "overlay.ppm", game = app.root / "overlay.8888";
+    test::write(game, "fixture");
+    std::vector<unsigned char> baseline;
+    for (bool enabled : {false, true}) {
+        test::write(data / "settings.json", Json{{"fps", enabled}, {"fullscreen", false}}.dump());
+        app.run({"--core", app.fixture.string(), "--game", game.string(), "--data-dir", data.string(),
+                 "--frames", "5", "--hidden", "--screenshot", shot.string()});
+        Image image(shot);
+        if (!enabled) baseline = image.pixels;
+        else require(image.pixels != baseline, "enabling FPS did not change the presented output");
+    }
+    auto report = app.menu(app.root / "menu");
+    require(!report["menu"]["ids"].empty(), "menu startup provided no controls");
+    auto legacy = app.root / "old-settings";
+    test::write(legacy / "settings.json", Json{{"fullscreen", false},
+        {"ds_gyro_sensitivity_x", 150}, {"ds_gyro_sensitivity_y", 127}}.dump());
+    app.menu(legacy);
+    auto saved = Json::parse(test::read(legacy / "settings.json"));
+    require(saved["ds_gyro_sensitivity_x"] == 150 && saved["ds_gyro_sensitivity_y"] == 127,
+            "startup changed existing sensitivity settings");
+    auto games = app.root / "game-library"; fs::create_directories(games);
+    app.run({"--data-dir", legacy.string(), "--games-dir", games.string(), "--ui-frames", "2", "--hidden"});
+    saved = Json::parse(test::read(legacy / "settings.json"));
+    require(saved["game_directory"] == games.string() && saved["browse"] == games.string(), "CLI game directory was ignored");
+    saved["browse"] = app.root.string(); test::write(legacy / "settings.json", saved.dump());
+    app.menu(legacy);
+    require(Json::parse(test::read(legacy / "settings.json"))["browse"] == games.string(),
+            "startup ignored the configured game directory");
+    fs::rename(games, app.root / "disconnected-games");
+    auto fallback = app.menu(legacy);
+    saved = Json::parse(test::read(legacy / "settings.json"));
+    require(saved["game_directory"] == games.string() && saved["browse"] == std::getenv("HOME") &&
+            fallback["menu"]["directory_warnings"].contains("games"), "missing games lost their preference or warning");
+}
+
+static void directory_tests(const Frontend& app) {
+    auto home = app.root / "directory-home"; fs::create_directories(home);
+    auto defaults = home / ".local/share/lilt";
+    std::map<std::string, std::string> environment{{"HOME", home.string()}, {"XDG_DATA_HOME", (home / ".local/share").string()}};
+    auto first = app.menu({}, environment);
+    require(first["menu"]["directory_warnings"].empty() && first["menu"]["notification_details"].empty(),
+            "blank installation warned");
+    for (const char* folder : {"cores", "system", "saves"})
+        require(fs::is_directory(defaults / folder), "blank installation did not create default directories");
+    auto blocker = app.root / "directory-blocker", anchor = app.root / "anchor";
+    test::write(blocker, "fixture data");
+    test::write(anchor / "settings.json", Json{{"fps", true}}.dump());
+    auto requested = blocker / "data";
+    test::write(anchor / "data-location.json", Json{{"directory", requested.string()}}.dump());
+    auto redirect = test::read(anchor / "data-location.json"), original = test::read(anchor / "settings.json");
+    auto config = Json::parse(test::read(defaults / "settings.json"));
+    Json paths{{"cores", (blocker / "cores").string()}, {"system", (blocker / "firmware").string()},
+               {"saves", (blocker / "saves").string()}, {"game_directory", (app.root / "missing-games").string()}};
+    config.update(paths); test::write(defaults / "settings.json", config.dump());
+    auto stats = app.menu(anchor, environment);
+    auto warnings = stats["menu"]["directory_warnings"], notices = stats["menu"]["notification_details"];
+    for (const char* key : {"games", "cores", "data", "system", "saves"})
+        require(warnings.contains(key), "unavailable directory did not warn");
+    require(std::any_of(notices.begin(), notices.end(), [](const auto& notice) { return notice["error"].template get<bool>(); }),
+            "directory warnings were not visible");
+    auto saved = Json::parse(test::read(defaults / "settings.json"));
+    for (auto item = paths.begin(); item != paths.end(); ++item)
+        require(saved.at(item.key()) == item.value(), "fallback overwrote a configured path");
+    require(test::read(anchor / "data-location.json") == redirect && test::read(anchor / "settings.json") == original,
+            "fallback overwrote the redirect or original settings");
+    auto recreated = app.root / "recreated-data";
+    test::write(anchor / "data-location.json", Json{{"directory", recreated.string()}}.dump());
+    stats = app.menu(anchor, environment);
+    require(fs::is_directory(recreated) && stats["menu"]["directory_warnings"].contains("data"),
+            "missing configured data was not recreated");
+    require(app.menu(anchor, environment)["menu"]["directory_warnings"].empty(), "recreated directory warned repeatedly");
+    test::write(anchor / "data-location.json", redirect);
+    auto other_home = app.root / "new-default-home"; fs::create_directories(other_home);
+    environment["HOME"] = other_home.string();
+    app.menu(anchor, environment);
+    require(fs::is_regular_file(other_home / ".local/share/lilt/settings.json"), "default fallback was not created");
+    auto final_home = app.root / "last-resort-home"; fs::create_directories(final_home);
+    test::write(final_home / ".local", "fixture blocker");
+    environment["HOME"] = final_home.string();
+    app.menu(anchor, environment);
+    require(fs::is_regular_file(final_home / "settings.json") && test::read(anchor / "data-location.json") == redirect,
+            "HOME fallback failed or rewrote the configured target");
+}
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 3, "usage: smoke_tests frontend fixture.so");
+        test::Environment environment;
+        Frontend app{fs::absolute(argv[1]), fs::absolute(argv[2]), environment.root};
+        software_tests(app);
+        hardware_test(app);
+        overlay_and_startup_tests(app);
+        directory_tests(app);
+        std::cout << "PASS: frontend startup, video/audio, SRAM, timing reports, FPS visibility and directory recovery\n";
+    } catch (const std::exception& error) {
+        std::cerr << "Smoke test: " << error.what() << '\n'; return 1;
+    }
+}

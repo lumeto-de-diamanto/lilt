@@ -1,4 +1,4 @@
-#include "menu.hpp"
+#include "menu_harness.hpp"
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_opengl3.h>
 #include <cstdlib>
@@ -10,51 +10,9 @@ static void check(bool ok, const std::string& message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-// Exercise actual dropdown commits as well as direct runtime changes.
-struct Navigation {
-    Menu& menu;
-    void frame() {
-        // Gameplay routing probes intentionally press Start/Back on other pads;
-        // don't replay their queued button events as menu navigation.
-        SDL_FlushEvents(SDL_EVENT_GAMEPAD_AXIS_MOTION, SDL_EVENT_GAMEPAD_BUTTON_UP);
-        menu.events(); menu.update_fonts();
-        ImGui_ImplOpenGL3_NewFrame(); ImGui_ImplSDL3_NewFrame();
-        ImGui::GetIO().AddMousePosEvent(-1000, -1000);
-        ImGui::NewFrame(); menu.draw(); ImGui::Render();
-    }
-    Json state() { return menu.diagnostics(); }
-    void key(SDL_Scancode code) {
-        SDL_Event event{}; event.type = SDL_EVENT_KEY_DOWN; event.key.scancode = code; event.key.down = true;
-        SDL_PushEvent(&event);
-        event.type = SDL_EVENT_KEY_UP; event.key.down = false; SDL_PushEvent(&event); frame();
-    }
-    void choose(const std::string& id) {
-        auto ids = state()["ids"];
-        for (size_t n = 0; n <= ids.size(); ++n) {
-            if (state()["selection"] == id) { key(SDL_SCANCODE_RETURN); return; }
-            key(SDL_SCANCODE_DOWN);
-        }
-        throw std::runtime_error("Missing menu row: " + id + " in " + state().dump());
-    }
-    void choice(const std::string& label) {
-        auto options = state()["dropdown"];
-        auto found = std::find(options.begin(), options.end(), Json(label));
-        check(found != options.end(), "Missing choice: " + label);
-        for (size_t n = 0; n <= options.size(); ++n) {
-            if (state()["dropdown_selection"] == found - options.begin()) { key(SDL_SCANCODE_RETURN); return; }
-            key(SDL_SCANCODE_DOWN);
-        }
-        throw std::runtime_error("Unreachable choice: " + label);
-    }
-    void system(bool per_game = false) {
-        menu.pause(true); frame();
-        if (per_game) choose("pergame");
-        choose("console");
-    }
-};
-
 int main(int argc, char** argv) {
     try {
+        test::Environment environment;
         check(argc == 2, "usage: multitap_tests multitap_libretro.so");
         auto name = (fs::temp_directory_path() / "lilt-multitap-XXXXXX").string();
         auto directory = mkdtemp(name.data()); check(directory, "create test directory");
@@ -73,7 +31,9 @@ int main(int argc, char** argv) {
         struct UIGuard {
             ~UIGuard() { ImGui_ImplOpenGL3_Shutdown(); ImGui_ImplSDL3_Shutdown(); ImGui::DestroyContext(); }
         } ui;
-        Menu menu(settings, video, input, core); Navigation nav{menu};
+        Menu menu(settings, video, input, core);
+        MenuHarness nav{settings, video, input, core, menu}; nav.discard_gamepad_input = true;
+        nav.frame();
         std::array<SDL_JoystickID, 8> ids{};
         for (unsigned p = 0; p < ids.size(); ++p) {
             SDL_VirtualJoystickDesc desc{}; SDL_INIT_INTERFACE(&desc);
@@ -123,18 +83,18 @@ int main(int argc, char** argv) {
         load("mesen_libretro.so", "auto-four.nes");
         for (unsigned p = 0; p < 5; ++p) check(device(p) == RETRO_DEVICE_JOYPAD, "NES Auto not preserved");
         route(4);
-        nav.system(); nav.choose("nes_multitap"); nav.choice("Off (two players)");
+        nav.system(); nav.choose("nes_multitap"); nav.choice("off");
         core.run(); route(2);
         check(device(0) == standard && device(2) == RETRO_DEVICE_NONE && device(4) == RETRO_DEVICE_NONE, "NES Off devices");
-        nav.system(true); nav.choose("nes_multitap"); nav.choice("Four Score (four players)");
+        nav.system(true); nav.choose("nes_multitap"); nav.choice("four_score");
         core.run(); route(4);
         check(settings.nes_multitap == "off" && device(3) == standard, "NES profile or advertised subtype");
         settings.set_value("nes_multitap", "auto"); core.configure_controllers(); route(4);
         check(settings.value("nes_multitap") == "four_score", "general NES setting displaced profile");
         settings.set_value("nes_multitap", "off");
-        nav.system(true); nav.choose("nes_multitap"); nav.choice("Famicom 4-player adapter");
+        nav.system(true); nav.choose("nes_multitap"); nav.choice("famicom");
         core.run(); route(4); check(ram()[65] == 1, "Famicom expansion not connected");
-        nav.system(true); nav.choose("nes_multitap"); nav.choice("Default (Off (two players))");
+        nav.system(true); nav.choose("nes_multitap"); nav.choice(nullptr);
         core.run(); route(2); check(!settings.overridden("nes_multitap"), "NES inheritance");
         settings.set_value("nes_multitap", "auto"); core.configure_controllers(); route(4);
         core.unload(); load("mesen_libretro.so", "standard.nes"); route(2);
@@ -155,23 +115,23 @@ int main(int argc, char** argv) {
         check(device(0) == digital && device(2) == RETRO_DEVICE_NONE, "PS1 default devices");
         for (unsigned p = 0; p < 2; ++p) {
             auto key = "ps1_controller_" + std::to_string(p);
-            for (const std::string label : {"DualShock — Force analog", "DualShock", "Digital"}) {
-                nav.system(); nav.choose(key); nav.choice(label); core.run();
-                check(device(p) == (label == "Digital" ? digital : analog) &&
-                      ram()[66 + p] == (label == "DualShock — Force analog") &&
+            for (const std::string mode : {"forced_analog", "dualshock", "digital"}) {
+                nav.system(); nav.choose(key); nav.choice(mode); core.run();
+                check(device(p) == unsigned(mode == "digital" ? digital : analog) &&
+                      ram()[66 + p] == (mode == "forced_analog") &&
                       device(1 - p) == digital, "global combined PS1 mode delivery/isolation");
             }
-            nav.system(true); nav.choose(key); nav.choice("DualShock — Force analog"); core.run();
+            nav.system(true); nav.choose(key); nav.choice("forced_analog"); core.run();
             settings.set_value(key, "dualshock"); core.refresh_options(); core.configure_controllers(); core.run();
             check(device(p) == analog && ram()[66 + p] == 1, "profile mode did not pin force analog");
             settings.write(); core.reset(); core.run();
             check(device(p) == analog && ram()[66 + p] == 1, "combined mode lost on reset");
             core.unload(); load("swanstation_libretro.so", "ps1.cue");
             check(device(p) == analog && ram()[66 + p] == 1, "combined mode lost on reload");
-            nav.system(true); nav.choose(key); nav.choice("Default (DualShock)"); core.run();
+            nav.system(true); nav.choose(key); nav.choice(nullptr); core.run();
             check(device(p) == analog && ram()[66 + p] == 0 && !settings.overridden(key),
                   "combined PS1 Default did not restore both inherited settings");
-            nav.system(); nav.choose(key); nav.choice("Digital"); core.run();
+            nav.system(); nav.choose(key); nav.choice("digital"); core.run();
         }
         // A core without an advertised DualShock must reject the whole change.
         {
@@ -181,7 +141,7 @@ int main(int argc, char** argv) {
                 return (item.second & RETRO_DEVICE_MASK) == RETRO_DEVICE_ANALOG;
             }), p1.end());
             nav.system(); auto notices = nav.state()["notifications"].get<unsigned>();
-            nav.choose("ps1_controller_0"); nav.choice("DualShock — Force analog"); core.run();
+            nav.choose("ps1_controller_0"); nav.choice("forced_analog"); core.run();
             check(device(0) == digital && ram()[66] == 0 && settings.general_value("ps1_controller_0") == "digital" &&
                   nav.state()["notifications"].get<unsigned>() == notices + 1 && menu.menu,
                   "unsupported combined mode did not roll back both settings");
@@ -190,8 +150,8 @@ int main(int argc, char** argv) {
         for (const std::string value : {"Port1Only", "Port2Only", "BothPorts", "Disabled"}) {
             core.change_option(mode, value); core.run(); route(value == "BothPorts" ? 8 : value == "Disabled" ? 2 : 5);
         }
-        nav.system(); nav.choose(mode); nav.choice("Enable on Port 2 Only"); core.run(); route(5);
-        nav.system(true); nav.choose(mode); nav.choice("Enable on Ports 1 and 2"); core.run(); route(8);
+        nav.system(); nav.choose(mode); nav.choice("Port2Only"); core.run(); route(5);
+        nav.system(true); nav.choose(mode); nav.choice("BothPorts"); core.run(); route(8);
         check(settings.options.at(mode) == "Port2Only", "PS1 profile leaked globally");
         core.change_option(mode, "Disabled"); core.run(); route(8);
         check(core.active_options.at(mode) == "BothPorts", "general PS1 setting displaced profile");
@@ -205,7 +165,7 @@ int main(int argc, char** argv) {
         settings.write(); core.reset(); core.run(); route(8);
         core.unload(); load("swanstation_libretro.so", "ps1.cue"); route(8);
         check(device(0) == analog, "PS1 reload lost DualShock");
-        nav.system(true); nav.choose(mode); nav.choice("Default (Enable on Port 2 Only)"); core.run(); route(5);
+        nav.system(true); nav.choose(mode); nav.choice(nullptr); core.run(); route(5);
         check(!settings.overridden(mode, true), "PS1 inheritance");
         // Native port options remain accessible, without duplicate controller controls.
         menu.pause(true); nav.frame(); nav.choose("console"); nav.choose("category:port");
@@ -214,20 +174,20 @@ int main(int argc, char** argv) {
               std::find(raw_ids.begin(), raw_ids.end(), Json("swanstation_Controller2_ForceAnalog")) == raw_ids.end() &&
               std::find(raw_ids.begin(), raw_ids.end(), Json(mode)) == raw_ids.end(),
               "native port options expose duplicate controller controls");
-        nav.choose("swanstation_Controller_AnalogCombo"); nav.choice("Disabled"); core.run(); route(5);
+        nav.choose("swanstation_Controller_AnalogCombo"); nav.choice("0"); core.run(); route(5);
         check(core.active_options.at("swanstation_Controller_AnalogCombo") == "0", "native port option was lost");
         nav.choose("back"); nav.choose(mode);
-        nav.choice("Enable on Ports 1 and 2"); core.run(); route(8);
+        nav.choice("BothPorts"); core.run(); route(8);
         core.unload(); load("swanstation_libretro.so", "other.cue"); route(8);
         core.change_option(mode, "Disabled"); core.run(); core.unload();
         load("swanstation_libretro.so", "limited.cue");
         nav.system(); auto notices = nav.state()["notifications"].get<unsigned>();
-        nav.choose(mode); nav.choice("Enable on Ports 1 and 2"); core.run(); route(2);
+        nav.choose(mode); nav.choice("BothPorts"); core.run(); route(2);
         check(settings.options.at(mode) == "Disabled" && menu.menu &&
               nav.state()["notifications"].get<unsigned>() == notices + 1, "unsupported mode rollback/non-modal error");
         core.unload(); settings.ps1_analog = {false, false};
         load("bsnes_hd_beta_libretro.so", "snes.sfc"); route(2);
-        nav.system(); nav.choose("multitap"); nav.choice("On"); core.run(); route(5);
+        nav.system(); nav.choose("multitap"); nav.choice(true); core.run(); route(5);
         check(device(1) == RETRO_DEVICE_SUBCLASS(RETRO_DEVICE_JOYPAD, 55), "SNES port-2 multitap changed");
         check(settings.nes_multitap == "auto", "SNES touched NES adapter");
         core.unload();

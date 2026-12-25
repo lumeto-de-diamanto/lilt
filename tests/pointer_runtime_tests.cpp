@@ -1,5 +1,6 @@
 // Runs only on a disposable Xvfb display; never moves/clicks the user's pointer.
 #include "runtime.hpp"
+#include "test_support.hpp"
 #include <dlfcn.h>
 #include <fstream>
 #include <iostream>
@@ -18,7 +19,8 @@ static void pump(SDL_Window* window) {
 
 int main(int argc, char** argv) {
     try {
-        check(argc == 2 && std::getenv("LILT_TEST_ISOLATED_X11"), "run through tests/smoke.py or isolated Xvfb");
+        check(argc == 2 && std::getenv("LILT_TEST_ISOLATED_X11"), "run through CTest or isolated Xvfb");
+        test::Environment environment;
         auto directory = (fs::temp_directory_path() / "lilt-pointer-XXXXXX").string();
         check(mkdtemp(directory.data()), "temporary data");
         struct Temporary {

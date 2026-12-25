@@ -58,6 +58,8 @@ private:
     std::vector<Location> history;
     std::vector<Row> rows;
     std::optional<Dropdown> dropdown;
+    std::map<std::string, ImVec4> row_bounds;
+    std::map<unsigned, ImVec4> choice_bounds;
     std::deque<Notification> notifications;
     ControllerBatteryAlerts battery_alerts;
     fs::path last_game_browser, pending_game;

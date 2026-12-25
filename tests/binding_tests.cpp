@@ -1,4 +1,5 @@
 #include "runtime.hpp"
+#include "test_support.hpp"
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -8,6 +9,7 @@ static void check(bool ok, const char* message) { if (!ok) throw std::runtime_er
 
 int main() {
     try {
+        test::Environment environment;
         auto root = (fs::temp_directory_path() / "lilt-bindings-XXXXXX").string();
         check(mkdtemp(root.data()), "temporary directory");
         struct Temp { fs::path path; ~Temp() { std::error_code e; fs::remove_all(path, e); } } temp{root};

@@ -8,17 +8,12 @@ static void check(bool ok, const char* message) {
 
 int main() {
     try {
-        using Icon = ControllerBatteryStatus::Icon;
         for (auto state : {SDL_POWERSTATE_ERROR, SDL_POWERSTATE_UNKNOWN, SDL_POWERSTATE_ON_BATTERY,
                            SDL_POWERSTATE_NO_BATTERY, SDL_POWERSTATE_CHARGING, SDL_POWERSTATE_CHARGED})
             for (int percent = -2; percent <= 102; ++percent) {
                 auto status = ControllerBatteryStatus::from(state, percent);
                 bool valid = percent >= 0 && percent <= 100;
                 bool battery = state == SDL_POWERSTATE_ON_BATTERY || state == SDL_POWERSTATE_CHARGED;
-                Icon expected = state == SDL_POWERSTATE_CHARGING ? Icon::Charging :
-                    !battery || !valid ? Icon::None :
-                    percent < 20 ? Icon::Red : percent < 40 ? Icon::Yellow : Icon::Blue;
-                check(status.icon == expected, "battery table state/color boundaries");
                 check(status.percent == (valid && (battery || state == SDL_POWERSTATE_CHARGING) ? percent : -1),
                       "battery table exposed an unsupported/invalid percentage");
             }

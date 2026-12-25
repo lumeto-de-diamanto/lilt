@@ -1101,6 +1101,7 @@ void Menu::scrollbar(ImDrawList* d, float x, float top, float bottom, int visibl
 }
 
 void Menu::draw() {
+    row_bounds.clear(); choice_bounds.clear();
     auto& io = ImGui::GetIO();
     if (io.DisplaySize.x <= 0 || io.DisplaySize.y <= 0) return;
     update_layout();
@@ -1145,6 +1146,8 @@ void Menu::draw() {
     std::optional<int> clicked;
     auto render_row = [&](int index, float y) {
         const auto& row = rows[index];
+        auto first = point(240, y), last = point(1040, y + (row.table ? 35 : 44));
+        row_bounds[row.id] = {first.x, first.y, last.x, last.y};
         if (!dropdown && hit(240, y, 800, row.table ? 35 : 44)) {
             if ((mouse_moved || ImGui::IsMouseClicked(0)) && row.focusable) location.selected = row.id;
             if (ImGui::IsMouseClicked(0) && row.enabled) clicked = index;
@@ -1195,6 +1198,8 @@ void Menu::draw() {
         for (int n = 0; n < count_visible; ++n) {
             int index = n + drop.scroll;
             float ry = y + 6 + n * 39;
+            auto first = point(x + 6, ry), last = point(x + w - 16, ry + 37);
+            choice_bounds[unsigned(index)] = {first.x, first.y, last.x, last.y};
             if (hit(x + 6, ry, w - 22, 37)) {
                 if (mouse_moved || ImGui::IsMouseClicked(0)) drop.selected = index;
                 if (ImGui::IsMouseClicked(0)) choose = true;
@@ -1255,12 +1260,20 @@ Json Menu::diagnostics() const {
         players.push_back(row.player);
         icons.push_back(row.icon);
     }
-    Json choices = Json::array(), choice_players = Json::array(), choice_icons = Json::array();
+    Json choices = Json::array(), choice_players = Json::array(), choice_icons = Json::array(),
+         choice_values = Json::array(), choice_inherited = Json::array();
     if (dropdown) for (const auto& choice : dropdown->row.choices) {
         choices.push_back(choice.label);
         choice_players.push_back(choice.player);
         choice_icons.push_back(choice.icon);
+        choice_values.push_back(choice.value);
+        choice_inherited.push_back(choice.inherit);
     }
+    Json row_rects = Json::object(), choice_rects = Json::object();
+    for (const auto& [id, bounds] : row_bounds)
+        row_rects[id] = {bounds.x, bounds.y, bounds.z, bounds.w};
+    for (const auto& [index, bounds] : choice_bounds)
+        choice_rects[std::to_string(index)] = {bounds.x, bounds.y, bounds.z, bounds.w};
     Json lifetimes = Json::array(), notices = Json::array();
     for (const auto& notification : notifications) {
         lifetimes.push_back(notification.expires - now());
@@ -1276,6 +1289,8 @@ Json Menu::diagnostics() const {
             {"dropdown_selection", dropdown ? dropdown->selected : -1},
              {"dropdown_scroll", dropdown ? dropdown->scroll : 0}, {"per_game", location.per_game},
              {"dropdown_players", choice_players},
+             {"dropdown_values", choice_values}, {"dropdown_inherited", choice_inherited},
+             {"row_bounds", row_rects}, {"choice_bounds", choice_rects}, {"history_depth", history.size()},
              {"dropdown_bounds", dropdown ? Json{{"x", dropdown->bounds.x}, {"y", dropdown->bounds.y},
                  {"width", dropdown->bounds.z}, {"height", dropdown->bounds.w}} : Json()},
              {"directory_warnings", settings.directory_warnings},

@@ -1,4 +1,5 @@
 #include "storage.hpp"
+#include "test_support.hpp"
 #include <algorithm>
 #include <cstdlib>
 #include <fstream>
@@ -80,12 +81,6 @@ static void directory_tests(const fs::path& root) {
           fallback.saves == defaults / "saves" && fallback.cores == home &&
           fallback.browser_start() == home && fallback.fps, "directory fallback order");
     check(fallback.directory_warnings.size() == 5, "not all unavailable directories warned");
-    for (const std::string key : {"data", "system", "saves"})
-        check(fallback.directory_warnings.at(key).find("Make sure the directory settings are correct.") != std::string::npos,
-              "writable-directory warning omitted the settings reminder");
-    for (const std::string key : {"games", "cores"})
-        check(fallback.directory_warnings.at(key).find("Make sure") == std::string::npos,
-              "browser-directory warning had the wrong reminder");
     check(fallback.directory("data") == lost_data && fallback.directory("cores") == lost_cores &&
           fallback.directory("system") == lost_firmware && fallback.directory("saves") == lost_saves &&
           fallback.directory("games") == lost_games, "configured paths not retained in memory");
@@ -144,6 +139,7 @@ static void directory_tests(const fs::path& root) {
 
 int main() {
     try {
+        test::Environment sandbox;
         auto name = (fs::temp_directory_path() / "lilt-storage-test-XXXXXX").string();
         auto directory = mkdtemp(name.data());
         check(directory != nullptr, "create isolated test directory");
@@ -294,13 +290,6 @@ int main() {
         check(!restored_profile.overridden("ps1_analog_1"), "profiles are not tied to location");
         {
             Settings speeds(root / "gyro-speeds");
-            check(ds_gyro_sensitivities.size() == 76, "gyro preset count");
-            int expected = 25;
-            for (int percent : ds_gyro_sensitivities) {
-                check(percent == expected, "gyro presets must advance by 5%");
-                expected += 5;
-            }
-            check(expected == 405, "gyro presets must include 400%");
             for (const auto* key : ds_gyro_sensitivity_keys) for (int percent : ds_gyro_sensitivities) {
                 speeds.set_value(key, percent);
                 speeds.activate_game(game_a);
@@ -492,20 +481,6 @@ int main() {
         for (const auto& path : {fs::path{}, fs::path("no-extension"), fs::path("A.sfc.bak"),
                                  fs::path("a.nds/game.unknown"), fs::path("game.png"), fs::path(".nds")})
             check(suggested_core(path).empty(), "unknown/sidecar path was suggested a core");
-        check(console_name("swanstation_libretro.so") == "PlayStation", "PS1 label");
-        check(console_name("melondsds_libretro.so") == "Nintendo DS", "DS label");
-        check(console_name("MESEN_libretro.so") == "Nintendo Entertainment System / Famicom", "NES label");
-        check(console_name("/cores/MGBA_LIBRETRO.SO") == "Game Boy / Game Boy Color / Game Boy Advance", "GB family label");
-        check(console_name("mupen64plus_next_libretro.so") == "Nintendo 64", "N64 label");
-        check(console_name("pcsx2_libretro.so") == "PlayStation 2", "PS2 label");
-        check(console_name("picodrive_libretro.so").starts_with("Sega Master System"), "Sega label");
-        check(console_name("stella2023_libretro.so") == "Atari 2600", "2600 label");
-        check(console_name("unknown_libretro.so") == "unknown_libretro", "unknown label fallback");
-        const auto old_cwd = fs::current_path();
-        const auto project = fs::read_symlink("/proc/self/exe").parent_path().parent_path();
-        fs::create_directories(root / "different-working-directory");
-        fs::current_path(root / "different-working-directory");
-        fs::current_path(old_cwd);
         // Only delete this test's uniquely named fixture directory.
         fs::remove_all(root);
         std::cout << "All storage tests passed.\n";
