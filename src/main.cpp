@@ -53,7 +53,7 @@ Arguments arguments(int argc, char** argv) {
         else if (arg == "--help") {
             std::cout << "Lilt - personal Linux Libretro frontend\n"
                 "  --core FILE --game FILE  Launch directly\n"
-                "  --data-dir DIR          Isolate settings, saves and system files\n"
+                "  --data-dir DIR          Use this data root, ignoring saved data redirects\n"
                 "  --games-dir DIR         Override the game directory for this launch\n"
                 "  --system-dir DIR        Override firmware for this launch (cores may write here)\n"
                 "  --import-retroarch DIR  Copy missing system/saves from a RetroArch data root\n"

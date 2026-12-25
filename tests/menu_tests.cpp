@@ -477,7 +477,8 @@ int main(int argc, char** argv) {
     try {
         require(argc == 2, "usage: menu_tests fixture.so");
         test::Environment environment;
-        auto root = environment.root, games = root / "games", data = root / "data";
+        auto root = environment.root, games = root / "games", data = root / "lilt";
+        environment.set("XDG_DATA_HOME", root.string());
         fs::create_directories(games / "folder"); fs::create_directories(root / "cores");
         auto fixture = root / "cores/swanstation_libretro.so";
         fs::create_symlink(fs::absolute(argv[1]), fixture);
@@ -487,7 +488,7 @@ int main(int argc, char** argv) {
             test::write(games / file, "fixture");
         require(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD), SDL_GetError());
         struct SDLGuard { ~SDLGuard() { SDL_Quit(); } } sdl;
-        Settings settings(data); settings.fullscreen = false; settings.cores = root / "cores";
+        Settings settings; settings.fullscreen = false; settings.cores = root / "cores";
         settings.set_game_directory(games);
         Video video(settings, true); Input input; Core core(settings, video, input);
         ImGui::CreateContext(); ImGui::GetIO().IniFilename = nullptr;
@@ -513,7 +514,8 @@ int main(int argc, char** argv) {
         h.main(); h.choose("settings"); h.choose("directories");
         auto replacement = root / "replacement"; fs::create_directories(replacement);
         h.choose("data"); h.choose("parent"); h.choose(replacement.string()); h.choose("select-directory");
-        require(settings.root == data && settings.next_data == replacement && Settings(data).root == replacement,
+        require(settings.root == data && settings.next_data == replacement &&
+                Settings().root == replacement && Settings(data).root == data,
                 "data directory replacement was not deferred to restart");
         input.removed(id); SDL_DetachVirtualJoystick(id);
         std::cout << "PASS: navigation, mouse/keyboard/controller interaction, profiles, persistence, hotplug, recovery and resizing\n";

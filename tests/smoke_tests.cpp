@@ -297,6 +297,41 @@ static void cli_override_tests(const Frontend& app) {
             "CLI directory displaced an existing saved-path fallback");
 }
 
+static void data_override_tests(const Frontend& app) {
+    auto home = app.root / "data-override-home", xdg = app.root / "data-override-xdg";
+    auto anchor = xdg / "lilt", target = app.root / "data-override-target";
+    std::map<std::string, std::string> environment{{"HOME", home.string()}, {"XDG_DATA_HOME", xdg.string()}};
+    fs::create_directories(home);
+    test::write(anchor / "settings.json", Json{{"fps", true}, {"fullscreen", false}}.dump());
+    test::write(target / "settings.json", Json{{"fps", false}, {"fullscreen", false}}.dump());
+    auto location = anchor / "data-location.json";
+    auto redirect = Json{{"directory", target.string()}}.dump();
+    test::write(location, redirect);
+
+    require(app.menu({}, environment)["directories"]["data"] == target.string(),
+            "normal launch ignored the saved data location");
+    auto target_settings = test::read(target / "settings.json");
+    for (const auto& contents : {redirect,
+            Json{{"directory", (app.root / "unused-data-target").string()}}.dump(),
+            std::string("{broken JSON"), Json{{"directory", 42}}.dump()}) {
+        test::write(location, contents);
+        auto stats = app.menu(anchor, environment);
+        require(stats["directories"]["data"] == anchor.string() &&
+                Json::parse(test::read(anchor / "settings.json"))["fps"].get<bool>(),
+                "explicit data directory was redirected or loaded another directory's settings");
+        require(test::read(location) == contents && test::read(target / "settings.json") == target_settings &&
+                !fs::exists(app.root / "unused-data-target"),
+                "explicit data launch modified the redirect or its target");
+    }
+    test::write(location, redirect);
+    auto relative = fs::relative(anchor) / ".";
+    auto stats = app.menu(relative, environment);
+    require(fs::equivalent(stats["directories"]["data"].get<std::string>(), anchor),
+            "relative explicit data directory was redirected");
+    require(app.menu({}, environment)["directories"]["data"] == target.string() &&
+            test::read(location) == redirect, "explicit launch changed the next normal launch's data location");
+}
+
 static void directory_tests(const Frontend& app) {
     auto home = app.root / "directory-home"; fs::create_directories(home);
     auto defaults = home / ".local/share/lilt";
@@ -306,7 +341,8 @@ static void directory_tests(const Frontend& app) {
             "blank installation warned");
     for (const char* folder : {"cores", "system", "saves"})
         require(fs::is_directory(defaults / folder), "blank installation did not create default directories");
-    auto blocker = app.root / "directory-blocker", anchor = app.root / "anchor";
+    auto blocker = app.root / "directory-blocker", anchor = app.root / "recovery-xdg/lilt";
+    environment["XDG_DATA_HOME"] = anchor.parent_path().string();
     test::write(blocker, "fixture data");
     test::write(anchor / "settings.json", Json{{"fps", true}}.dump());
     auto requested = blocker / "data";
@@ -316,7 +352,7 @@ static void directory_tests(const Frontend& app) {
     Json paths{{"cores", (blocker / "cores").string()}, {"system", (blocker / "firmware").string()},
                {"saves", (blocker / "saves").string()}, {"game_directory", (app.root / "missing-games").string()}};
     config.update(paths); test::write(defaults / "settings.json", config.dump());
-    auto stats = app.menu(anchor, environment);
+    auto stats = app.menu({}, environment);
     auto warnings = stats["menu"]["directory_warnings"], notices = stats["menu"]["notification_details"];
     for (const char* key : {"games", "cores", "data", "system", "saves"})
         require(warnings.contains(key), "unavailable directory did not warn");
@@ -329,19 +365,19 @@ static void directory_tests(const Frontend& app) {
             "fallback overwrote the redirect or original settings");
     auto recreated = app.root / "recreated-data";
     test::write(anchor / "data-location.json", Json{{"directory", recreated.string()}}.dump());
-    stats = app.menu(anchor, environment);
+    stats = app.menu({}, environment);
     require(fs::is_directory(recreated) && stats["menu"]["directory_warnings"].contains("data"),
             "missing configured data was not recreated");
-    require(app.menu(anchor, environment)["menu"]["directory_warnings"].empty(), "recreated directory warned repeatedly");
+    require(app.menu({}, environment)["menu"]["directory_warnings"].empty(), "recreated directory warned repeatedly");
     test::write(anchor / "data-location.json", redirect);
     auto other_home = app.root / "new-default-home"; fs::create_directories(other_home);
     environment["HOME"] = other_home.string();
-    app.menu(anchor, environment);
+    app.menu({}, environment);
     require(fs::is_regular_file(other_home / ".local/share/lilt/settings.json"), "default fallback was not created");
     auto final_home = app.root / "last-resort-home"; fs::create_directories(final_home);
     test::write(final_home / ".local", "fixture blocker");
     environment["HOME"] = final_home.string();
-    app.menu(anchor, environment);
+    app.menu({}, environment);
     require(fs::is_regular_file(final_home / "settings.json") && test::read(anchor / "data-location.json") == redirect,
             "HOME fallback failed or rewrote the configured target");
 }
@@ -355,6 +391,7 @@ int main(int argc, char** argv) {
         hardware_test(app);
         cli_override_tests(app);
         overlay_and_startup_tests(app);
+        data_override_tests(app);
         directory_tests(app);
         std::cout << "PASS: frontend startup, video/audio, SRAM, timing reports, FPS visibility and directory recovery\n";
     } catch (const std::exception& error) {

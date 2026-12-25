@@ -92,7 +92,9 @@ Settings::Settings(fs::path data) {
     location_file = root / "data-location.json";
     bool redirected = false;
     std::error_code error;
-    if (fs::is_regular_file(location_file, error)) {
+    // Only default-location launches follow the saved redirect. An explicit
+    // data root must remain usable even if its redirect is stale or malformed.
+    if (data.empty() && fs::is_regular_file(location_file, error)) {
         Json location; std::ifstream(location_file) >> location;
         auto target = location.value("directory", "");
         if (!target.empty()) { root = target; redirected = true; }

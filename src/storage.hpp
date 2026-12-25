@@ -40,6 +40,7 @@ struct Settings {
     Json profiles = Json::object();
     Json keyboard_bindings = Json::object(), core_bindings = Json::object();
     std::string active_game;
+    // An explicit data root bypasses saved data-location redirects.
     explicit Settings(fs::path data = {});
     void write() const;
     fs::path directory(const std::string& key) const;

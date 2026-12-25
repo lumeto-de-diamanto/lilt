@@ -48,16 +48,17 @@ static void directory_tests(const fs::path& root) {
           "initial XDG data location changed");
     unsetenv("XDG_DATA_HOME");
 
-    auto anchor = root / "anchor", requested = root / "recreated-data";
+    auto anchor = root / "redirect-xdg/lilt", requested = root / "recreated-data";
+    setenv("XDG_DATA_HOME", anchor.parent_path().c_str(), 1);
     fs::create_directories(anchor);
     json_write(anchor / "data-location.json", Json{{"directory", requested.string()}});
-    Settings recreated(anchor);
+    Settings recreated;
     check(recreated.root == requested && fs::is_directory(requested) &&
           recreated.directory_warnings.size() == 1 && recreated.directory_warnings.contains("data"),
           "missing configured data was not created with a warning");
     auto firmware = root / "new-firmware", saves = root / "new-saves";
     recreated.system = firmware; recreated.saves = saves; recreated.write();
-    Settings created(anchor);
+    Settings created;
     check(created.system == firmware && created.saves == saves &&
           fs::is_directory(firmware) && fs::is_directory(saves) &&
           created.directory_warnings.size() == 2 && created.directory_warnings.contains("system") &&
@@ -76,7 +77,7 @@ static void directory_tests(const fs::path& root) {
     json_write(anchor / "data-location.json", Json{{"directory", lost_data.string()}});
     auto redirect = read(anchor / "data-location.json");
     auto original_config = read(anchor / "settings.json"); // No anchor settings are created by fallback.
-    Settings fallback(anchor);
+    Settings fallback;
     check(fallback.root == defaults && fallback.system == defaults / "system" &&
           fallback.saves == defaults / "saves" && fallback.cores == home &&
           fallback.browser_start() == home && fallback.fps, "directory fallback order");
@@ -95,17 +96,17 @@ static void directory_tests(const fs::path& root) {
     fs::create_directories(replacement);
     fallback.set_directory("cores", replacement);
     fallback.write();
-    Settings changed(anchor);
+    Settings changed;
     check(changed.cores == replacement && !changed.directory_warnings.contains("cores"),
           "explicit directory selection did not replace the old fallback preference");
     fallback.set_directory("data", replacement); fallback.write();
-    check(Settings(anchor).root == replacement, "could not choose another data directory during fallback");
+    check(Settings().root == replacement, "could not choose another data directory during fallback");
 
     // The default may not exist yet: create it after the requested path fails.
     auto new_home = root / "new-home";
     fs::create_directories(new_home); setenv("HOME", new_home.c_str(), 1);
     json_write(anchor / "data-location.json", Json{{"directory", lost_data.string()}});
-    Settings new_default(anchor);
+    Settings new_default;
     check(new_default.root == new_home / ".local/share/lilt" && fs::is_directory(new_default.root) &&
           fs::is_directory(new_default.system) && fs::is_directory(new_default.saves),
           "missing default data fallback was not created");
@@ -114,7 +115,7 @@ static void directory_tests(const fs::path& root) {
     fs::create_directories(final_home);
     atomic_write(final_home / ".local", "keep", 4);
     setenv("HOME", final_home.c_str(), 1);
-    Settings last_resort(anchor);
+    Settings last_resort;
     check(last_resort.root == final_home && last_resort.system == final_home &&
           last_resort.saves == final_home && last_resort.cores == final_home &&
           !fs::exists(final_home / "cores"), "HOME last-resort fallback");
@@ -131,7 +132,7 @@ static void directory_tests(const fs::path& root) {
             ~PermissionsGuard() { std::error_code error; fs::permissions(path, fs::perms::owner_all, error); }
         } permissions{locked};
         json_write(anchor / "data-location.json", Json{{"directory", locked.string()}});
-        Settings denied(anchor);
+        Settings denied;
         check(denied.root == final_home && denied.directory_warnings.contains("data"),
               "inaccessible data directory was accepted");
     }
@@ -427,22 +428,29 @@ int main() {
                 check(rejected && modes.profiles == profiles, "PS1 mode accepted a missing active profile");
             }
         }
-        Settings directories(root / "directory-anchor");
-        auto original_root = directories.root;
-        atomic_write(directories.saves / "keep.srm", "keep", 4);
-        auto new_data = root / "new-data";
-        fs::create_directories(new_data);
-        directories.system = root / "custom-firmware";
-        directories.saves = root / "custom-saves";
-        directories.next_data = Settings::checked_directory(new_data);
-        directories.write();
-        check(directories.root == original_root && fs::exists(original_root / "saves/keep.srm"), "data change moved files or applied immediately");
-        Settings redirected(root / "directory-anchor");
-        check(redirected.root == new_data && !fs::exists(new_data / "saves/keep.srm"), "next-launch data redirect or no-migration behavior");
-        redirected.next_data = original_root; redirected.write();
-        Settings returned(root / "directory-anchor");
-        check(returned.root == original_root && returned.system == directories.system && returned.saves == directories.saves,
-            "directory settings persistence or return-to-original data path");
+        {
+            test::Environment redirect_environment;
+            redirect_environment.set("XDG_DATA_HOME", (root / "directory-anchor").string());
+            Settings directories;
+            auto original_root = directories.root;
+            atomic_write(directories.saves / "keep.srm", "keep", 4);
+            auto new_data = root / "new-data";
+            fs::create_directories(new_data);
+            directories.system = root / "custom-firmware";
+            directories.saves = root / "custom-saves";
+            directories.next_data = Settings::checked_directory(new_data);
+            directories.write();
+            check(directories.root == original_root && fs::exists(original_root / "saves/keep.srm"), "data change moved files or applied immediately");
+            Settings explicit_data(original_root);
+            check(explicit_data.root == original_root && explicit_data.system == directories.system &&
+                  explicit_data.saves == directories.saves, "explicit data root followed a redirect or reset custom paths");
+            Settings redirected;
+            check(redirected.root == new_data && !fs::exists(new_data / "saves/keep.srm"), "next-launch data redirect or no-migration behavior");
+            redirected.next_data = original_root; redirected.write();
+            Settings returned;
+            check(returned.root == original_root && returned.system == directories.system && returned.saves == directories.saves,
+                "directory settings persistence or return-to-original data path");
+        }
         const std::vector<std::pair<std::string, std::string>> formats{
             {"bsnes_hd_beta_libretro.so", "smc sfc swc fig gb gbc bs"},
             {"np2kai_libretro.so", "d98 zip 98d fdi fdd 2hd tfd d88 88d hdm xdf dup cmd hdi thd nhd hdd hdn"},
