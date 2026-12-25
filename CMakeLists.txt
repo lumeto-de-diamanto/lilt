@@ -152,6 +152,8 @@ if(BUILD_TESTING)
   add_executable(input_tests tests/input_tests.cpp src/input.cpp src/storage.cpp)
   target_include_directories(input_tests PRIVATE src ${libretro_SOURCE_DIR}/include)
   target_link_libraries(input_tests PRIVATE SDL3::SDL3 nlohmann_json::nlohmann_json GamepadMotionHelpers::GamepadMotionHelpers)
+  # Advance both frontend and SDL-internal rumble time without wall-clock waits.
+  target_link_options(input_tests PRIVATE "-Wl,--wrap=SDL_GetTicks" "-Wl,--wrap=SDL_GetTicks_REAL")
   add_test(NAME input COMMAND input_tests)
   set_tests_properties(input PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
   add_executable(binding_tests tests/binding_tests.cpp src/input.cpp src/storage.cpp)

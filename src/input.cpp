@@ -6,6 +6,10 @@
 #include <stdexcept>
 
 namespace {
+// Libretro motor strengths persist until replaced. Renew a finite SDL lease
+// during gameplay, rather than leaving motors running indefinitely after a stall.
+constexpr Uint32 rumble_lease_ms = 5000;
+
 constexpr std::array<SDL_GamepadButton, 16> mapping{{
     SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_WEST, SDL_GAMEPAD_BUTTON_BACK,
     SDL_GAMEPAD_BUTTON_START, SDL_GAMEPAD_BUTTON_DPAD_UP, SDL_GAMEPAD_BUTTON_DPAD_DOWN,
@@ -193,6 +197,9 @@ void Input::snapshot() {
     for (size_t p = 0; p < pads.size(); ++p) {
         buttons[p] = 0; axes[p] = {};
         if (!pads[p]) continue;
+        const auto& motors = rumble_strength[p];
+        if (rumble_enabled && (motors[0] || motors[1]))
+            SDL_RumbleGamepad(pads[p], motors[0], motors[1], rumble_lease_ms);
         for (size_t b = 0; b < mapping.size(); ++b)
             if (mapping[b] != SDL_GAMEPAD_BUTTON_INVALID && SDL_GetGamepadButton(pads[p], mapping[b]))
                 buttons[p] |= uint16_t(1u << b);
@@ -396,7 +403,7 @@ void Input::release_keys() {
     for (auto& pad_axes : axes) pad_axes.fill(0);
     pointer = {}; mouse_buttons = 0; mouse_x = mouse_y = 0;
     pointer_blocked = true;
-    for (auto pad : pads) if (pad) SDL_RumbleGamepad(pad, 0, 0, 0);
+    stop_rumble();
 }
 
 int16_t Input::state(unsigned port, unsigned device, unsigned index, unsigned id) const {
@@ -439,9 +446,11 @@ bool Input::rumble(unsigned port, retro_rumble_effect effect, uint16_t strength)
     if (port >= pads.size() || !pads[port] ||
         (effect != RETRO_RUMBLE_STRONG && effect != RETRO_RUMBLE_WEAK)) return false;
     if (!rumble_enabled) return true; // Valid requests are handled but deliberately suppressed.
-    auto& value = rumble_strength[port];
+    auto value = rumble_strength[port];
     value[effect == RETRO_RUMBLE_STRONG ? 0 : 1] = strength;
-    return SDL_RumbleGamepad(pads[port], value[0], value[1], 500);
+    if (!SDL_RumbleGamepad(pads[port], value[0], value[1], rumble_lease_ms)) return false;
+    rumble_strength[port] = value;
+    return true;
 }
 
 void Input::stop_rumble() {

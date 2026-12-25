@@ -1,14 +1,29 @@
 #include "runtime.hpp"
 #include "test_support.hpp"
+#include <atomic>
 #include <iostream>
 #include <stdexcept>
 
 Core* Core::current = nullptr;
+static std::atomic<Uint64> rumble_clock{0};
+// SDL's static dynapi build uses the _REAL clock internally. Keep its device
+// expiration and the frontend on the same controllable clock.
+extern "C" Uint64 SDLCALL __real_SDL_GetTicks_REAL();
+extern "C" Uint64 SDLCALL __wrap_SDL_GetTicks_REAL() {
+    auto now = rumble_clock.load();
+    return now ? now : __real_SDL_GetTicks_REAL();
+}
+extern "C" Uint64 SDLCALL __wrap_SDL_GetTicks() {
+    return __wrap_SDL_GetTicks_REAL();
+}
+
 struct LightRecord {
     Uint8 r = 0, g = 0, b = 0;
     int player = -1, calls = 0;
     Uint16 low = 0, high = 0;
     int rumble_calls = 0;
+    int rumble_stops = 0;
+    bool fail_rumble = false;
     bool sensors = false;
     int sensor_calls = 0;
 };
@@ -21,7 +36,10 @@ static bool record_sensors(void* data, bool enabled) {
 
 static bool record_rumble(void* data, Uint16 low, Uint16 high) {
     auto& record = *static_cast<LightRecord*>(data);
-    record.low = low; record.high = high; ++record.rumble_calls;
+    ++record.rumble_calls;
+    if (record.fail_rumble) return SDL_SetError("fixture rumble failure");
+    record.low = low; record.high = high;
+    if (!low && !high) ++record.rumble_stops;
     return true;
 }
 
@@ -45,6 +63,62 @@ static bool matches(const LightRecord& record, unsigned player) {
 
 static void check(bool ok, const char* what) {
     if (!ok) throw std::runtime_error(std::string(what) + ": " + SDL_GetError());
+}
+
+static void rumble_lifetime_tests(Input& input, LightRecord (&lights)[2]) {
+    struct ClockGuard {
+        ClockGuard() { rumble_clock = __real_SDL_GetTicks_REAL() + 1; }
+        ~ClockGuard() { rumble_clock = 0; }
+    } clock;
+    auto advance = [&](unsigned milliseconds, std::array<Uint16, 4> expected) {
+        auto stops = lights[0].rumble_stops + lights[1].rumble_stops;
+        for (unsigned elapsed = 0; elapsed < milliseconds; elapsed += 16) {
+            rumble_clock += 16;
+            // Exercise SDL's real expiration/resend handling as well as gameplay input.
+            SDL_UpdateGamepads(); input.snapshot();
+            check(std::array{lights[0].low, lights[0].high, lights[1].low, lights[1].high} == expected,
+                  "rumble changed without a core request");
+            check(lights[0].rumble_stops + lights[1].rumble_stops == stops,
+                  "sustained rumble briefly stopped between frames");
+        }
+    };
+    check(input.rumble(0, RETRO_RUMBLE_STRONG, 12000) && input.rumble(0, RETRO_RUMBLE_WEAK, 6000) &&
+          input.rumble(1, RETRO_RUMBLE_STRONG, 9000) && input.rumble(1, RETRO_RUMBLE_WEAK, 3000),
+          "start sustained two-player rumble");
+    // Longer than both the old half-second cutoff and SDL's maximum one-shot duration.
+    advance(90000, {12000, 6000, 9000, 3000});
+    check(input.rumble(0, RETRO_RUMBLE_STRONG, 0) && input.rumble(1, RETRO_RUMBLE_WEAK, 0),
+          "stop individual motors");
+    advance(2000, {0, 6000, 9000, 0});
+    input.swap_players(0, 1);
+    advance(2000, {0, 6000, 9000, 0});
+    check(input.rumble(1, RETRO_RUMBLE_WEAK, 2000) && input.rumble(0, RETRO_RUMBLE_STRONG, 7000),
+          "change reassigned players' motors");
+    advance(2000, {0, 2000, 7000, 0});
+    check(input.rumble(1, RETRO_RUMBLE_WEAK, 0) && input.rumble(0, RETRO_RUMBLE_STRONG, 0),
+          "core stops sustained rumble");
+    advance(2000, {});
+    input.swap_players(0, 1);
+
+    for (bool release : {false, true}) {
+        check(input.rumble(0, RETRO_RUMBLE_STRONG, 10000) && input.rumble(0, RETRO_RUMBLE_WEAK, 5000) &&
+              input.rumble(1, RETRO_RUMBLE_STRONG, 8000), "rumble before input cleanup");
+        if (release) input.release_keys();
+        else input.stop_rumble();
+        check(lights[0].low == 0 && lights[0].high == 0 && lights[1].low == 0 && lights[1].high == 0,
+              "input cleanup did not immediately stop all motors");
+        advance(2000, {});
+        check(input.rumble(0, RETRO_RUMBLE_WEAK, 2500), "fresh rumble after input cleanup");
+        advance(1000, {0, 2500, 0, 0});
+        input.stop_rumble();
+    }
+    lights[0].fail_rumble = true;
+    check(!input.rumble(0, RETRO_RUMBLE_STRONG, 10000), "device rumble failure was not reported");
+    lights[0].fail_rumble = false;
+    advance(1000, {});
+    check(input.rumble(0, RETRO_RUMBLE_WEAK, 2500), "fresh rumble after device recovery");
+    advance(1000, {0, 2500, 0, 0});
+    input.stop_rumble();
 }
 
 int main() {
@@ -154,6 +228,7 @@ int main() {
                 input.swap_players(8, 0); input.swap_players(0, 99);
                 check(input.pads == pads && input.identities == identities, "invalid move changed assignments");
             }
+            rumble_lifetime_tests(input, lights);
             {
                 check(input.rumble_enabled, "rumble default On");
                 check(input.rumble(0, RETRO_RUMBLE_STRONG, 12000) &&

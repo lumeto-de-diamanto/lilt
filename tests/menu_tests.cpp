@@ -26,6 +26,15 @@ static bool rumble(void*, Uint16 strong, Uint16 weak) { motors = {strong, weak};
 
 using test::require;
 
+static void start_rumble() {
+    retro_rumble_interface interface{};
+    require(Core::environment_cb(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &interface) &&
+            interface.set_rumble_state &&
+            interface.set_rumble_state(0, RETRO_RUMBLE_STRONG, 12000) &&
+            interface.set_rumble_state(0, RETRO_RUMBLE_WEAK, 6000) &&
+            motors == std::array<Uint16, 2>{12000, 6000}, "core rumble did not reach both motors");
+}
+
 static SDL_JoystickID attach(MenuHarness& h) {
     SDL_VirtualJoystickDesc desc{}; SDL_INIT_INTERFACE(&desc);
     desc.type = SDL_JOYSTICK_TYPE_GAMEPAD; desc.name = "fixture controller";
@@ -211,10 +220,12 @@ static void pause_tests(MenuHarness& h) {
     h.input.keys[RETROK_z] = h.input.previous_keys[RETROK_z] = true;
     h.input.buttons[0] = 1; h.input.pointer.pressed = true;
     auto frames = h.core.frames;
+    start_rumble();
     h.focus_event(false);
     require(h.menu.menu && h.core.audio.muted && SDL_CursorVisible() &&
             !h.input.buttons[0] && !h.input.keys[RETROK_z] && !h.input.pointer.pressed &&
             h.core.frames == frames, "focus loss did not safely pause and release input");
+    require(motors == std::array<Uint16, 2>{}, "focus loss left rumble active");
     h.focus_event(true);
     require(h.menu.menu && h.core.audio.muted, "focus regain automatically resumed gameplay");
     auto count = notices(h);
@@ -224,6 +235,14 @@ static void pause_tests(MenuHarness& h) {
     h.choose("resume");
     require(!h.menu.menu && !h.core.audio.muted && !SDL_CursorVisible() && h.input.resume_block,
             "explicit resume failed after audio recovery");
+    h.core.run();
+    require(motors == std::array<Uint16, 2>{}, "resume replayed pre-pause rumble");
+    require(h.input.rumble(0, RETRO_RUMBLE_WEAK, 2000) && motors == std::array<Uint16, 2>{0, 2000},
+            "fresh post-pause rumble revived the old strong motor");
+    h.key(SDL_SCANCODE_ESCAPE);
+    require(h.menu.menu && motors == std::array<Uint16, 2>{}, "menu pause left rumble active");
+    h.choose("resume"); h.core.run();
+    require(motors == std::array<Uint16, 2>{}, "menu resume revived old rumble");
     h.main();
 
     for (bool enabled : {true, false}) {
@@ -297,9 +316,15 @@ static void settings_tests(MenuHarness& h) {
 
     h.main(); ram[20] = 173;
     auto resets = ram[24];
+    start_rumble();
     h.click_row("reset");
     require(h.core.loaded && !h.menu.menu && ram[24] == resets + 1 && ram[20] == 173, "mouse reset changed SRAM or failed to resume");
-    h.core.run(); h.main();
+    require(motors == std::array<Uint16, 2>{}, "reset left rumble active");
+    h.core.run();
+    require(motors == std::array<Uint16, 2>{}, "post-reset gameplay revived rumble");
+    require(h.input.rumble(0, RETRO_RUMBLE_WEAK, 2000) && motors == std::array<Uint16, 2>{0, 2000},
+            "fresh post-reset rumble revived the old strong motor");
+    h.main();
     auto reset = h.core.retro_reset; count = notices(h);
     h.core.retro_reset = [] { throw std::runtime_error("fixture failure"); };
     h.choose("reset"); h.core.retro_reset = reset;
@@ -804,8 +829,12 @@ int main(int argc, char** argv) {
         settings_tests(h);
         cli_override_tests(h);
         resizing_tests(h);
+        start_rumble();
         h.choose("stop");
         require(!core.loaded && settings.active_game.empty(), "stop retained a loaded game/profile");
+        require(motors == std::array<Uint16, 2>{}, "unload left rumble active");
+        input.snapshot();
+        require(motors == std::array<Uint16, 2>{}, "unload retained replayable rumble");
         other_system_tests(h, fixture, game);
         dynamic_option_tests(h, fixture, game);
         disk_unregister_tests(h, fixture, game);
