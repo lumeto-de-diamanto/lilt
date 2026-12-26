@@ -45,7 +45,7 @@ physical-controller access blocked only in the test build.
 
 ## Caveats
 
-- OpenGL and software video are emulated; Vulkan requests are rejected honestly.
+- OpenGL and software video are supported; Vulkan requests are rejected honestly.
 - A native core crash also terminates the frontend; there is no process sandbox.
 
 ## AI disclaimer
