@@ -78,6 +78,8 @@ unsigned core_notification_threshold(const std::string& level);
 std::string console_name(const fs::path& core);
 // Extension-based hints in priority order, not guaranteed content detection.
 std::vector<std::string> suggested_core(const fs::path& game);
+// Replaces the resolved regular-file target, preserving file symlinks and
+// existing POSIX mode bits. New targets start private.
 void atomic_write(const fs::path& path, const void* data, size_t size);
 
 struct ImportResult { size_t copied = 0, skipped = 0; };

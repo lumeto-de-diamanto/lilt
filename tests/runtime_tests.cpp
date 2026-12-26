@@ -801,6 +801,38 @@ static void save_failure_test(Settings& settings, Video& video, Input& input, co
     core.unload();
 }
 
+static void linked_save_test(Settings& settings, Video& video, Input& input, const fs::path& fixture) {
+    auto game = settings.root / "linked-save.8888";
+    test::write(game, "fixture");
+    Core core(settings, video, input); core.load(fixture, game);
+    auto ram = [&] { return static_cast<unsigned char*>(core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM)); };
+    ram()[20] = 17; core.save_memory();
+    auto save = fs::path(core.save_dir) / "linked-save.srm";
+    auto synced = settings.root / "synced-saves", target = synced / "linked-save.srm";
+    fs::create_directories(synced); fs::rename(save, target);
+    fs::permissions(target, fs::perms(0640));
+    auto relative = fs::relative(target, save.parent_path());
+    fs::create_symlink(relative, save);
+    ram()[20] = 173; core.save_memory();
+    check(fs::is_symlink(save) && fs::read_symlink(save) == relative &&
+          static_cast<unsigned char>(test::read(target)[20]) == 173 &&
+          (fs::status(target).permissions() & fs::perms::mask) == fs::perms(0640),
+          "core save replaced its symlink or failed to update the configured target");
+    ram()[20] = 211;
+    {
+        test::UnavailableDirectory unavailable(synced);
+        bool failed = false;
+        try { core.unload(); } catch (...) { failed = true; }
+        check(failed && core.loaded && ram()[20] == 211 && fs::is_symlink(save) &&
+              fs::read_symlink(save) == relative, "unavailable linked storage discarded progress or replaced the link");
+    }
+    check(static_cast<unsigned char>(test::read(target)[20]) == 173, "failed linked save overwrote previous progress");
+    core.unload();
+    core.load(fixture, game);
+    check(ram()[20] == 211 && fs::is_symlink(save), "linked final-save retry did not survive core reload");
+    core.unload();
+}
+
 int main(int argc, char** argv) {
     try {
         test::Environment environment;
@@ -843,6 +875,7 @@ int main(int argc, char** argv) {
         for (bool cached : {true, false}) hardware_resize_test(settings, video, input, argv[1], cached);
         reset_test(settings, video, input, argv[1]);
         save_failure_test(settings, video, input, argv[1]);
+        linked_save_test(settings, video, input, argv[1]);
         std::cout << "PASS: native pixels, geometry/rotation/DPI, hardware resizing/lifecycle, fitted FPS overlay, startup lightbar resync, core startup/reload/reset, cursor and PS1 analog input\n";
         return 0;
     } catch (const std::exception& e) {

@@ -148,6 +148,9 @@ if(BUILD_TESTING)
   add_executable(storage_tests tests/storage_tests.cpp src/storage.cpp)
   target_include_directories(storage_tests PRIVATE src)
   target_link_libraries(storage_tests PRIVATE nlohmann_json::nlohmann_json)
+  # Repeatable partial-write and metadata/sync failures on private test files.
+  target_link_options(storage_tests PRIVATE "-Wl,--wrap=write" "-Wl,--wrap=fsync"
+    "-Wl,--wrap=fchmod" "-Wl,--wrap=close")
   add_test(NAME storage COMMAND storage_tests)
   add_executable(input_tests tests/input_tests.cpp src/input.cpp src/storage.cpp)
   target_include_directories(input_tests PRIVATE src ${libretro_SOURCE_DIR}/include)

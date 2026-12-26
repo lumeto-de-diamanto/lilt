@@ -1,10 +1,12 @@
 #include "storage.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <cctype>
 #include <cstdlib>
 #include <fstream>
 #include <stdexcept>
 #include <string_view>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <fcntl.h>
 
@@ -499,8 +501,33 @@ void Settings::set_core_binding(const std::string& core, unsigned input, const s
 }
 
 void atomic_write(const fs::path& path, const void* data, size_t size) {
-    fs::create_directories(path.parent_path());
-    std::string pattern = path.string() + ".tmp.XXXXXX";
+    auto destination = fs::absolute(path);
+    struct stat previous{};
+    bool existing = false;
+    unsigned links = 0;
+    for (;;) {
+        fs::create_directories(destination.parent_path());
+        // Resolve parent directory links before interpreting a relative leaf
+        // link. Lexically removing '..' first can select a different file.
+        destination = fs::canonical(destination.parent_path()) / destination.filename();
+        if (lstat(destination.c_str(), &previous) != 0) {
+            if (errno == ENOENT) break; // A new file, including a dangling link's target.
+            throw fs::filesystem_error("Cannot inspect atomic-write target", destination,
+                                       std::error_code(errno, std::generic_category()));
+        }
+        if (!S_ISLNK(previous.st_mode)) {
+            if (!S_ISREG(previous.st_mode))
+                throw std::runtime_error("Atomic-write target is not a regular file: " + destination.string());
+            existing = true;
+            break;
+        }
+        if (links++ == 40) throw std::runtime_error("Too many save-file symlinks: " + path.string());
+        auto target = fs::read_symlink(destination);
+        destination = target.is_absolute() ? target : destination.parent_path() / target;
+    }
+    // Stage beside the resolved target, not beside the link: the target may
+    // reside on a different filesystem, where a cross-device rename would fail.
+    std::string pattern = destination.string() + ".tmp.XXXXXX";
     std::vector<char> name(pattern.begin(), pattern.end());
     name.push_back(0);
     int fd = mkstemp(name.data());
@@ -514,14 +541,20 @@ void atomic_write(const fs::path& path, const void* data, size_t size) {
             if (n <= 0) throw std::runtime_error("Cannot write " + path.string());
             done += size_t(n);
         }
+        // Keep the staging file private while incomplete. Preserve existing
+        // POSIX mode bits only once its complete contents are ready.
+        if (existing && fchmod(fd, previous.st_mode & 07777) != 0)
+            throw std::runtime_error("Cannot preserve save permissions: " + path.string());
         if (fsync(fd) != 0) throw std::runtime_error("Cannot sync " + path.string());
-        close(fd); fd = -1;
-        fs::rename(name.data(), path);
-        int dir = open(path.parent_path().c_str(), O_RDONLY | O_DIRECTORY);
+        int closed = close(fd); fd = -1;
+        if (closed != 0) throw std::runtime_error("Cannot close temporary save: " + path.string());
+        fs::rename(name.data(), destination);
+        int dir = open(destination.parent_path().c_str(), O_RDONLY | O_DIRECTORY);
         if (dir >= 0) { fsync(dir); close(dir); }
     } catch (...) {
         if (fd >= 0) close(fd);
-        fs::remove(name.data());
+        std::error_code error;
+        fs::remove(name.data(), error);
         throw;
     }
 }

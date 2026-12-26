@@ -1,15 +1,193 @@
 #include "storage.hpp"
 #include "test_support.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <set>
 #include <sstream>
 #include <stdexcept>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
+
+static ssize_t write_budget = -1;
+static bool fail_sync = false, fail_permissions = false, fail_close = false, interrupt_write = false;
+extern "C" ssize_t __real_write(int, const void*, size_t);
+extern "C" int __real_fsync(int);
+extern "C" int __real_fchmod(int, mode_t);
+extern "C" int __real_close(int);
+extern "C" ssize_t __wrap_write(int fd, const void* data, size_t size) {
+    if (interrupt_write) { interrupt_write = false; errno = EINTR; return -1; }
+    if (write_budget == 0) { errno = EIO; return -1; }
+    size_t bytes = write_budget < 0 ? size : std::min(size, size_t(write_budget));
+    auto written = __real_write(fd, data, bytes);
+    if (write_budget > 0 && written > 0) write_budget -= written;
+    return written;
+}
+extern "C" int __wrap_fsync(int fd) {
+    if (fail_sync) { errno = EIO; return -1; }
+    return __real_fsync(fd);
+}
+extern "C" int __wrap_fchmod(int fd, mode_t mode) {
+    if (fail_permissions) { errno = EPERM; return -1; }
+    return __real_fchmod(fd, mode);
+}
+extern "C" int __wrap_close(int fd) {
+    auto result = __real_close(fd);
+    if (fail_close) { fail_close = false; errno = EIO; return -1; }
+    return result;
+}
+
+static void atomic_write_tests(const fs::path& root) {
+    struct UmaskGuard {
+        mode_t previous = umask(0022);
+        ~UmaskGuard() { umask(previous); }
+    } umask_guard;
+    fs::create_directories(root / "links");
+    fs::create_directories(root / "synced");
+    const std::string old_data("old\0save", 8), new_data("new\0save bytes", 14);
+    auto mode = [](const fs::path& path) { return fs::status(path).permissions() & fs::perms::mask; };
+    for (bool relative : {false, true}) {
+        auto target = root / "synced" / (relative ? "relative.srm" : "absolute.srm");
+        auto link = root / "links" / target.filename();
+        test::write(target, old_data);
+        fs::permissions(target, fs::perms(0640));
+        auto destination = relative ? fs::path("../synced") / target.filename() : target;
+        fs::create_symlink(destination, link);
+        atomic_write(link, new_data.data(), new_data.size());
+        check(fs::is_symlink(link) && fs::read_symlink(link) == destination &&
+              test::read(target) == new_data && test::read(link) == new_data,
+              "atomic save replaced a symlink instead of updating its target");
+        check(mode(target) == fs::perms(0640), "atomic save changed the existing target's permissions");
+        atomic_write(link, nullptr, 0);
+        check(fs::is_symlink(link) && test::read(target).empty(), "empty atomic save replaced the link or kept old bytes");
+    }
+    auto target = root / "synced/chain.srm", first = root / "links/first.srm", second = root / "links/second.srm";
+    test::write(target, old_data); fs::permissions(target, fs::perms(0664));
+    fs::create_symlink("second.srm", first); fs::create_symlink("../synced/chain.srm", second);
+    atomic_write(first, new_data.data(), new_data.size());
+    check(fs::is_symlink(first) && fs::read_symlink(first) == "second.srm" &&
+          fs::is_symlink(second) && fs::read_symlink(second) == "../synced/chain.srm" &&
+          test::read(target) == new_data && mode(target) == fs::perms(0664),
+          "symlink chain or target permissions were not preserved");
+    // '..' after a symlinked directory is relative to the real directory,
+    // not to the lexical location of the alias.
+    fs::create_directories(root / "physical/nested");
+    fs::create_directory_symlink("physical/nested", root / "alias");
+    test::write(root / "physical/game.srm", old_data);
+    test::write(root / "game.srm", "unrelated");
+    fs::create_symlink("../alias/../game.srm", root / "links/tricky.srm");
+    atomic_write(root / "links/tricky.srm", new_data.data(), new_data.size());
+    check(fs::is_symlink(root / "links/tricky.srm") &&
+          test::read(root / "physical/game.srm") == new_data && test::read(root / "game.srm") == "unrelated",
+          "relative link resolution normalized away a symlinked directory before '..'");
+    fs::create_symlink("../game.srm", root / "physical/nested/parent-link.srm");
+    atomic_write(root / "alias/parent-link.srm", old_data.data(), old_data.size());
+    check(fs::is_symlink(root / "physical/nested/parent-link.srm") &&
+          test::read(root / "physical/game.srm") == old_data && test::read(root / "game.srm") == "unrelated",
+          "a symlinked parent changed the meaning of a relative file link");
+    auto dangling = root / "links/dangling.srm", missing = root / "new-sync/subdir/save.srm";
+    fs::create_symlink("../new-sync/subdir/save.srm", dangling);
+    atomic_write(dangling, new_data.data(), new_data.size());
+    check(fs::is_symlink(dangling) && test::read(missing) == new_data &&
+          mode(missing) == fs::perms(0600), "dangling file link was replaced or its new target was not private");
+    for (const char* name : {"self.srm", "cycle-a.srm", "cycle-b.srm"})
+        fs::create_symlink(std::string(name) == "self.srm" ? "self.srm" :
+            std::string(name) == "cycle-a.srm" ? "cycle-b.srm" : "cycle-a.srm", root / "links" / name);
+    for (const char* name : {"self.srm", "cycle-a.srm"}) {
+        auto link = root / "links" / name;
+        auto original = fs::read_symlink(link);
+        bool failed = false;
+        try { atomic_write(link, new_data.data(), new_data.size()); } catch (...) { failed = true; }
+        check(failed && fs::is_symlink(link) && fs::read_symlink(link) == original &&
+              fs::is_symlink(root / "links/cycle-b.srm"), "link loop was overwritten instead of rejected");
+    }
+    fs::create_symlink("../synced", root / "links/directory.srm");
+    check(mkfifo((root / "synced/pipe").c_str(), 0600) == 0, "create private non-regular target");
+    fs::create_symlink("../synced/pipe", root / "links/pipe.srm");
+    for (const char* name : {"directory.srm", "pipe.srm"}) {
+        auto link = root / "links" / name;
+        bool failed = false;
+        try { atomic_write(link, new_data.data(), new_data.size()); } catch (...) { failed = true; }
+        check(failed && fs::is_symlink(link), "non-regular target was replaced instead of rejected");
+    }
+    {
+        test::UnavailableDirectory unavailable(root / "synced");
+        bool failed = false;
+        try { atomic_write(first, new_data.data(), new_data.size()); } catch (...) { failed = true; }
+        check(failed && fs::is_symlink(first) && fs::is_symlink(second), "unavailable target storage destroyed its links");
+    }
+    check(test::read(target) == new_data && mode(target) == fs::perms(0664),
+          "failed linked save damaged the target");
+    for (unsigned failure = 0; failure < 4; ++failure) {
+        struct FaultGuard {
+            ~FaultGuard() { write_budget = -1; fail_sync = fail_permissions = fail_close = interrupt_write = false; }
+        } fault;
+        write_budget = failure == 0 ? 4 : -1;
+        fail_sync = failure == 1; fail_permissions = failure == 2; fail_close = failure == 3;
+        bool failed = false;
+        try { atomic_write(first, old_data.data(), old_data.size()); } catch (...) { failed = true; }
+        write_budget = -1; fail_sync = fail_permissions = fail_close = false;
+        check(failed && fs::is_symlink(first) && fs::read_symlink(first) == "second.srm" &&
+              fs::is_symlink(second) && fs::read_symlink(second) == "../synced/chain.srm" &&
+              test::read(target) == new_data && mode(target) == fs::perms(0664),
+              "failed atomic write changed the links, old target bytes or mode bits");
+        atomic_write(first, old_data.data(), old_data.size());
+        check(test::read(target) == old_data && fs::is_symlink(first) && fs::is_symlink(second),
+              "linked atomic save did not recover after a write failure");
+        atomic_write(first, new_data.data(), new_data.size());
+    }
+    interrupt_write = true;
+    atomic_write(first, old_data.data(), old_data.size());
+    check(test::read(target) == old_data && fs::is_symlink(first), "interrupted save did not finish through its link");
+    for (auto permissions : {fs::perms(0600), fs::perms(0640), fs::perms(0664)}) {
+        test::write(root / "ordinary.srm", old_data); fs::permissions(root / "ordinary.srm", permissions);
+        atomic_write(root / "ordinary.srm", new_data.data(), new_data.size());
+        check(test::read(root / "ordinary.srm") == new_data && mode(root / "ordinary.srm") == permissions,
+              "ordinary atomic save lost bytes or existing mode bits");
+    }
+    // Exercise a real cross-filesystem link when the host provides writable
+    // tmpfs. No mount operations or real library locations are involved.
+    struct stat here{}, shared_memory{};
+    if (stat(root.c_str(), &here) == 0 && stat("/dev/shm", &shared_memory) == 0 &&
+        here.st_dev != shared_memory.st_dev) {
+        std::string pattern = "/dev/shm/lilt-linked-save-XXXXXX";
+        if (auto directory = mkdtemp(pattern.data())) {
+            struct Temporary {
+                fs::path path;
+                ~Temporary() { std::error_code error; fs::remove_all(path, error); }
+            } temporary{directory};
+            auto cross_target = temporary.path / "save.srm", cross_link = root / "links/cross-device.srm";
+            test::write(cross_target, old_data); fs::create_symlink(cross_target, cross_link);
+            atomic_write(cross_link, new_data.data(), new_data.size());
+            check(fs::is_symlink(cross_link) && test::read(cross_target) == new_data,
+                  "atomic save could not update a symlink target on another filesystem");
+        }
+    }
+    Settings settings(root / "settings");
+    settings.write();
+    fs::rename(settings.config, root / "synced/settings.json");
+    fs::create_symlink("../synced/settings.json", settings.config);
+    settings.set_value("fps", true); settings.write();
+    check(fs::is_symlink(settings.config) && Settings(settings.root).fps &&
+          Json::parse(test::read(root / "synced/settings.json"))["fps"] == true,
+          "settings persistence bypassed its linked target");
+    {
+        struct WorkingDirectory {
+            fs::path previous = fs::current_path();
+            ~WorkingDirectory() { fs::current_path(previous); }
+        } working_directory;
+        fs::current_path(root);
+        fs::create_symlink("synced/local-target.srm", "local.srm");
+        atomic_write("local.srm", new_data.data(), new_data.size());
+        atomic_write("plain.srm", old_data.data(), old_data.size());
+        check(fs::is_symlink("local.srm") && test::read("synced/local-target.srm") == new_data &&
+              test::read("plain.srm") == old_data, "relative atomic-write paths were not resolved from the working directory");
+    }
+}
 
 static void game_frontend_tests(const fs::path& root) {
     Settings settings(root);
@@ -216,6 +394,7 @@ int main() {
         auto directory = mkdtemp(name.data());
         check(directory != nullptr, "create isolated test directory");
         fs::path root = directory;
+        atomic_write_tests(root / "atomic-writes");
         directory_tests(root / "directory-recovery");
         game_frontend_tests(root / "all-game-settings");
         fs::create_directories(root / "source/core");
