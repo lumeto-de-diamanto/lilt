@@ -92,6 +92,7 @@ private:
     bool reveal_selection = true;
 
     static double now();
+    static std::string single_line(const std::string&);
     static std::string core_name(const fs::path&);
     std::string system_name() const;
     bool has_discs() const;
