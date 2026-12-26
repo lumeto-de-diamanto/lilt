@@ -139,7 +139,7 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
     content_dir = game.parent_path().string();
     options.clear(); categories.clear(); active_options.clear(); unsupported.clear(); controllers.clear();
     input_descriptors.clear();
-    options_dirty = false; updating_options = false; controllers_dirty = false;
+    options_dirty = false; updating_options = false; controllers_dirty = false; geometry_timing_dirty = false;
     settings.activate_game(game);
     info = {}; av = {}; frame_time = {}; buffer_status = {}; display_callback = {}; disk = {};
     callback_error.clear(); input.keyboard = {};
@@ -242,6 +242,7 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
 }
 
 void Core::unload() {
+    geometry_timing_dirty = false;
     {
         std::lock_guard lock(notification_mutex);
         last_status_notification.reset();
@@ -332,6 +333,21 @@ void Core::run() {
     video.begin_core();
     retro_run();
     video.end_core();
+    if (geometry_timing_dirty) {
+        geometry_timing_dirty = false;
+        // Dolphin 2612 can publish a transient ~120 Hz boot rate through
+        // SET_SYSTEM_AV_INFO, then settle to ~60 Hz using SET_GEOMETRY alone.
+        // Requery after retro_run (not reentrantly in its geometry callback).
+        // Recover only its clock; geometry, audio and framebuffer allocations
+        // still follow their normal Libretro update/rollback contracts.
+        retro_system_av_info reported{};
+        retro_get_system_av_info(&reported);
+        if (std::isfinite(reported.timing.fps) && reported.timing.fps >= 1 && reported.timing.fps <= 1000 &&
+            reported.timing.fps != av.timing.fps) {
+            av.timing.fps = reported.timing.fps;
+            std::cerr << "Timing: " << av.timing.fps << " Hz (Dolphin geometry update)\n";
+        }
+    }
     if (!audio.flush() && callback_error.empty())
         callback_error = std::string("Audio: ") + SDL_GetError();
     input.ds_touch.finish_frame(input.state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2));
@@ -768,6 +784,8 @@ bool Core::environment(unsigned cmd, void* data) {
             av.geometry.base_width = geometry.base_width;
             av.geometry.base_height = geometry.base_height;
             av.geometry.aspect_ratio = geometry.aspect_ratio;
+            if (loaded && info.library_name && std::string_view(info.library_name) == "dolphin-emu")
+                geometry_timing_dirty = true;
             return true;
         }
         case RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO: {

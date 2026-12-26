@@ -107,6 +107,41 @@ static void trace(const fs::path& file, const Json& report) {
     require(rows == report["frames"] && last > first, "trace did not cover the executed frames");
 }
 
+static void settling_clock_tests(const Frontend& app) {
+    auto game = app.root / "boot.timing-settle.8888";
+    auto report = app.root / "settling-clock.json", timing = app.root / "settling-clock.csv";
+    test::write(game, "fixture");
+    for (const char* name : {"dolphin-emu", "Lilt fixture"}) {
+        app.run({"--core", app.fixture.string(), "--game", game.string(),
+                 "--data-dir", (app.root / "settling-clock-data").string(),
+                 "--frames", "12", "--hidden", "--report", report.string(), "--frame-trace", timing.string()},
+                true, {{"LILT_FIXTURE_CORE_NAME", name}});
+        auto stats = Json::parse(test::read(report));
+        double expected = std::string_view(name) == "dolphin-emu" ? 60 : 120;
+        require(stats["core_fps"] == expected, "frontend retained the transient boot clock or capped another core");
+        std::istringstream input(test::read(timing));
+        std::string line; std::getline(input, line);
+        std::vector<std::string> fields;
+        std::istringstream header(line);
+        for (std::string field; std::getline(header, field, ',');) fields.push_back(field);
+        auto target = std::find(fields.begin(), fields.end(), "target_ms");
+        require(target != fields.end(), "missing scheduler target");
+        size_t column = size_t(target - fields.begin());
+        unsigned frame = 0;
+        while (std::getline(input, line)) {
+            std::istringstream row(line);
+            std::vector<double> values;
+            for (std::string value; std::getline(row, value, ',');) values.push_back(std::stod(value));
+            require(values.size() == fields.size(), "incomplete settling-clock trace");
+            double fps = frame < 3 ? 120 : expected;
+            require(std::abs(values[column] - 1000 / fps) < .001,
+                    "scheduler did not adopt the settled clock at the frame boundary");
+            ++frame;
+        }
+        require(frame == 12, "settling-clock trace lost emulated frames");
+    }
+}
+
 static void software_tests(const Frontend& app) {
     for (const char* extension : {"8888", "565", "1555"}) {
         auto game = app.root / (std::string("color.") + extension);
@@ -411,6 +446,7 @@ int main(int argc, char** argv) {
         test::Environment environment;
         Frontend app{fs::absolute(argv[1]), fs::absolute(argv[2]), environment.root};
         software_tests(app);
+        settling_clock_tests(app);
         hardware_test(app);
         cli_override_tests(app);
         overlay_and_startup_tests(app);

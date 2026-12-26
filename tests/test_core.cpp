@@ -14,6 +14,8 @@ static retro_video_refresh_t video;
 static retro_audio_sample_batch_t audio;
 static retro_audio_sample_t audio_sample;
 static bool single_audio = false, mixed_audio = false;
+static bool settling_timing = false;
+static double reported_fps = 56.4;
 static retro_input_poll_t poll;
 static retro_input_state_t input;
 static std::array<unsigned char, 32> ram{};
@@ -123,6 +125,7 @@ void retro_init() {
     video = nullptr; audio = nullptr; audio_sample = nullptr; poll = nullptr; input = nullptr;
     single_audio = mixed_audio = false;
     frame = 0; ram.fill(0); devices.fill(0); hardware = context_live = hardware_resize = false;
+    settling_timing = false; reported_fps = 56.4;
     hardware_size = "initial"; hardware_av = {{64, 48, 96, 80, 4.f / 3.f}, {56.4, 44100}};
     hardware_requested_av = hardware_av; hardware_render_width = 64; hardware_render_height = 48;
     disc_index = 0; disc_ejected = false;
@@ -130,13 +133,15 @@ void retro_init() {
 void retro_deinit() { initialized = false; }
 unsigned retro_api_version() { return RETRO_API_VERSION; }
 void retro_get_system_info(retro_system_info* info) {
-    *info = {"Lilt fixture", "1", "test|menu|565|1555|8888|hw|buffer", true, false};
+    const char* name = std::getenv("LILT_FIXTURE_CORE_NAME");
+    *info = {name ? name : "Lilt fixture", "1", "test|menu|565|1555|8888|hw|buffer", true, false};
 }
 void retro_get_system_av_info(retro_system_av_info* info) {
     // Hardware cores often render only a subrectangle of their maximum FBO.
-    *info = {{64, 48, 96, 80, 4.f / 3.f}, {56.4, 44100}};
+    *info = {{64, 48, 96, 80, 4.f / 3.f}, {reported_fps, 44100}};
 }
 bool retro_load_game(const retro_game_info* game) {
+    settling_timing = std::strstr(game->path, ".timing-settle");
     single_audio = std::strstr(game->path, ".audio-single");
     mixed_audio = std::strstr(game->path, ".audio-mixed");
     if (std::strstr(game->path, ".rumble-on-load")) {
@@ -216,6 +221,14 @@ void* retro_get_memory_data(unsigned type) { return type == RETRO_MEMORY_SAVE_RA
 size_t retro_get_memory_size(unsigned type) { return type == RETRO_MEMORY_SAVE_RAM ? ram.size() : 0; }
 void retro_run() {
     poll();
+    if (settling_timing && (frame == 0 || frame == 3)) {
+        // Reproduce Dolphin's boot transient: a full AV update doubles the
+        // clock, then only SET_GEOMETRY announces its settled refresh rate.
+        reported_fps = frame == 0 ? 120.0 : 60.0;
+        retro_system_av_info next{}; retro_get_system_av_info(&next);
+        if (frame == 0) environment(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &next);
+        else environment(RETRO_ENVIRONMENT_SET_GEOMETRY, &next.geometry);
+    }
     for (unsigned i = 0; i < 4; ++i) ram[25 + i] = (frame >> (i * 8)) & 255;
     ram[0] = 42;
     ram[1] = input(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_B);

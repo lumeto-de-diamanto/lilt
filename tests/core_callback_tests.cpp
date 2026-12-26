@@ -336,6 +336,61 @@ static void audio_av_tests(Core& core, const fs::path& fixture, const fs::path& 
     std::cout << "PASS: software/hardware AV audio failure rollback, same-call recovery and load-failure cleanup\n";
 }
 
+static void geometry_timing_tests(Core& core, const fs::path& fixture, const fs::path& root) {
+    auto game = root / "boot.timing-settle.8888";
+    std::ofstream(game) << "fixture";
+    for (const char* name : {"dolphin-emu", "Lilt fixture"}) {
+        core.load(fixture, game);
+        // Same synthetic callbacks, varying the core identity. Ordinary
+        // SET_GEOMETRY must not silently import unrelated AV state.
+        core.info.library_name = name;
+        core.run();
+        check(core.av.timing.fps == 120, "full AV update did not select the requested frame rate");
+        core.run(); core.run(); core.run();
+        check(core.av.timing.fps == (std::string_view(name) == "dolphin-emu" ? 60 : 120),
+              "geometry-only timing settlement left Dolphin running at double speed or changed another core");
+        check(core.audio.rate == 44100 && core.av.timing.sample_rate == 44100 &&
+              core.av.geometry.max_width == 96 && core.av.geometry.max_height == 80,
+              "geometry timing recovery changed audio or maximum framebuffer dimensions");
+        core.unload();
+    }
+    game = root / "geometry-clock.8888";
+    std::ofstream(game) << "fixture";
+    core.load(fixture, game);
+    core.info.library_name = "dolphin-emu";
+    auto query = core.retro_get_system_av_info;
+    static retro_system_av_info reported;
+    core.retro_get_system_av_info = [](retro_system_av_info* result) { *result = reported; };
+    core.audio.pause(true);
+    auto original = core.av;
+    auto geometry = original.geometry;
+    geometry.base_width = 32; geometry.base_height = 24;
+    geometry.max_width = 4096; geometry.max_height = 4096; // Must be ignored.
+    reported = {{1000, 1000, 4096, 4096, 1}, {120, 32000}};
+    for (double fps : {120.0, 50.0, 59.94, 240.0, 0.0, -1.0, 1001.0,
+                       std::numeric_limits<double>::quiet_NaN(), std::numeric_limits<double>::infinity()}) {
+        double expected = std::isfinite(fps) && fps >= 1 && fps <= 1000 ? fps : core.av.timing.fps;
+        reported.timing.fps = fps;
+        check(Core::environment_cb(RETRO_ENVIRONMENT_SET_GEOMETRY, &geometry), "accept clock probe geometry");
+        core.run();
+        check(core.av.timing.fps == expected, "Dolphin timing recovery clamped a valid clock or accepted an invalid one");
+        check(core.av.geometry.base_width == 32 && core.av.geometry.base_height == 24 &&
+              core.av.geometry.max_width == original.geometry.max_width &&
+              core.av.geometry.max_height == original.geometry.max_height &&
+              core.av.timing.sample_rate == original.timing.sample_rate && core.audio.rate == 44100 &&
+              core.audio.muted && SDL_AudioStreamDevicePaused(core.audio.stream),
+              "clock-only recovery imported unrelated AV state or resumed paused audio");
+    }
+    auto update = core.av; update.timing.fps = 120;
+    check(Core::environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &update), "accept legitimate high frame rate");
+    reported.timing.fps = 60;
+    core.run();
+    check(core.av.timing.fps == 120, "timing recovery capped a full AV update without a geometry notification");
+    core.retro_get_system_av_info = query;
+    core.unload();
+    std::cout << "PASS: Dolphin boot-rate settlement and ordinary geometry-only timing isolation\n";
+}
+
 static unsigned reports = 0;
 static bool valid_report = true;
 static void buffer_report(bool active, unsigned occupancy, bool) {
@@ -780,6 +835,7 @@ int main(int argc, char** argv) {
         std::cout << "PASS: mGBA SRAM/EEPROM restore sizes, erased padding and scoped mismatch protection\n";
         audio_av_tests(core, argv[1], temporary.path);
         audio_sample_callback_tests(core, argv[1], temporary.path);
+        geometry_timing_tests(core, argv[1], temporary.path);
         null_argument_tests(core, argv[1], temporary.path);
         vfs_tests(temporary.path);
         option_api_tests(core, argv[1], game);

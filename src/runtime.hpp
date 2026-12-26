@@ -169,6 +169,7 @@ struct Core {
     std::map<std::string, std::string> active_options;
     bool updating_options = false;
     bool updating_av = false;
+    bool geometry_timing_dirty = false; // Dolphin's geometry-only refresh-rate changes.
     bool controllers_dirty = false; // Apply topology changes before the next core frame.
     std::map<unsigned, std::vector<std::pair<std::string, unsigned>>> controllers;
     std::map<std::array<unsigned, 4>, std::string> input_descriptors;
