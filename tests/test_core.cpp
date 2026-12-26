@@ -139,6 +139,11 @@ void retro_get_system_av_info(retro_system_av_info* info) {
 bool retro_load_game(const retro_game_info* game) {
     single_audio = std::strstr(game->path, ".audio-single");
     mixed_audio = std::strstr(game->path, ".audio-mixed");
+    if (std::strstr(game->path, ".rumble-on-load")) {
+        retro_rumble_interface motors{};
+        if (environment(RETRO_ENVIRONMENT_GET_RUMBLE_INTERFACE, &motors) && motors.set_rumble_state)
+            motors.set_rumble_state(0, RETRO_RUMBLE_STRONG, 12000);
+    }
     if (std::strstr(game->path, ".notice")) {
         char text[] = "arbitrary core notification\nwith additional details";
         auto level = std::strstr(game->path, ".notice-info") ? RETRO_LOG_INFO : RETRO_LOG_ERROR;

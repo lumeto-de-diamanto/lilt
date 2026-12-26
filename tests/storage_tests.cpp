@@ -11,6 +11,77 @@
 
 static void check(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 
+static void game_frontend_tests(const fs::path& root) {
+    Settings settings(root);
+    const auto game = root / "one.rom", other = root / "two.rom";
+    const std::map<std::string, Json> overrides{
+        {"display", "game-monitor"}, {"fullscreen", false}, {"fps", true}, {"linear", true},
+        {"rumble", false}, {"pause_on_controller_disconnect", false}, {"core_notifications", "none"},
+        {"ds_motion_pointer", true}, {"ds_gyro_sensitivity_x", 175}, {"ds_gyro_sensitivity_y", 225},
+        {"multitap", true}, {"nes_multitap", "famicom"}, {"ps1_controller_0", "forced_analog"},
+        {"ps1_controller_1", "dualshock"}};
+    std::map<std::string, Json> defaults;
+    settings.activate_game(game);
+    for (const auto& [key, value] : overrides) {
+        defaults[key] = settings.general_value(key);
+        settings.set_value(key, value, true);
+        check(settings.overridden(key) && settings.value(key) == value &&
+              settings.general_value(key) == defaults[key], "game preference changed a global default");
+    }
+    for (unsigned input : binding_order) {
+        settings.set_keyboard_binding(input, "j");
+        settings.set_keyboard_binding(input, "k", false, true);
+        check(settings.keyboard_binding_overridden(input) && settings.keyboard_binding(input) == "k" &&
+              settings.keyboard_binding(input, false) == "j", "keyboard profile changed global bindings");
+    }
+    settings.write();
+    Settings loaded(root);
+    loaded.activate_game(game);
+    for (const auto& [key, value] : overrides)
+        check(loaded.value(key) == value && loaded.general_value(key) == defaults[key], "game preference roundtrip");
+    for (const auto& path : {other, fs::path{}}) {
+        loaded.activate_game(path);
+        for (const auto& [key, value] : defaults)
+            check(loaded.value(key) == value, "game preference leaked after switching/stopping");
+        for (unsigned input : binding_order)
+            check(loaded.keyboard_binding(input) == "j" && !loaded.keyboard_binding_overridden(input),
+                  "keyboard profile leaked after switching/stopping");
+    }
+    bool rejected = false;
+    try { loaded.set_keyboard_binding(0, "k", false, true); } catch (...) { rejected = true; }
+    check(rejected, "keyboard game override accepted without an active game");
+    loaded.activate_game(game);
+    for (const auto& [key, value] : overrides) {
+        loaded.launch_frontend[key] = defaults[key];
+        check(loaded.value(key) == defaults[key], "launch override lost precedence over game preference");
+        loaded.set_value(key, value, true);
+        check(!loaded.launch_overridden(key) && loaded.value(key) == value, "game edit did not replace launch override");
+        loaded.inherit(key);
+        check(!loaded.overridden(key) && loaded.value(key) == defaults[key], "game preference did not inherit");
+        loaded.set_value(key, value);
+        check(loaded.value(key) == value, "inherited game preference did not follow changed default");
+    }
+    for (unsigned input : binding_order) {
+        loaded.set_keyboard_binding(input, "none", false, true);
+        check(loaded.keyboard_binding(input) == "none", "explicitly unmapped game key inherited a mapping");
+        loaded.set_keyboard_binding(input, "", true, true);
+        loaded.set_keyboard_binding(input, "l");
+        check(!loaded.keyboard_binding_overridden(input) && loaded.keyboard_binding(input) == "l",
+              "keyboard Default did not follow global mapping");
+        loaded.set_keyboard_binding(input, "", true);
+        check(loaded.keyboard_binding(input) == default_keyboard_binding(input), "keyboard built-in inheritance");
+    }
+    loaded.write();
+    Settings inherited(root); inherited.activate_game(game);
+    for (const auto& [key, value] : overrides)
+        check(!inherited.overridden(key) && inherited.value(key) == value, "inheritance did not persist");
+    for (const char* key : {"data", "cores", "games", "system", "saves"}) {
+        bool rejected = false;
+        try { inherited.set_value(key, root.string(), true); } catch (...) { rejected = true; }
+        check(rejected, "directory accepted as a per-game frontend preference");
+    }
+}
+
 static void directory_tests(const fs::path& root) {
     struct EnvironmentGuard {
         bool had_home = std::getenv("HOME"), had_xdg = std::getenv("XDG_DATA_HOME");
@@ -146,6 +217,7 @@ int main() {
         check(directory != nullptr, "create isolated test directory");
         fs::path root = directory;
         directory_tests(root / "directory-recovery");
+        game_frontend_tests(root / "all-game-settings");
         fs::create_directories(root / "source/core");
         fs::create_directories(root / "target/core");
         atomic_write(root / "source/core/game.srm", "new", 3);
@@ -208,14 +280,12 @@ int main() {
             check(restored.value("core_notifications") == "none", "core notification preference was not saved");
             auto game = root / "notification-game.rom";
             restored.activate_game(game);
-            auto profiles = restored.profiles;
-            bool rejected = false;
-            try { restored.set_value("core_notifications", "debug", true); } catch (...) { rejected = true; }
-            check(rejected && restored.profiles == profiles && restored.value("core_notifications") == "none",
-                  "global core notification policy accepted a game override");
-            restored.profiles[restored.active_game]["frontend"]["core_notifications"] = "debug";
-            restored.launch_frontend["core_notifications"] = "debug";
-            check(restored.value("core_notifications") == "none", "game or launch overrides bypassed the global notification policy");
+            restored.set_value("core_notifications", "debug", true);
+            check(restored.value("core_notifications") == "debug" && restored.core_notifications == "none",
+                  "notification game override changed the global default");
+            restored.launch_frontend["core_notifications"] = "warning";
+            check(restored.value("core_notifications") == "warning", "notification launch override lost precedence");
+            restored.inherit("core_notifications");
             for (const auto& invalid : {Json("invalid"), Json(""), Json(true), Json(2), Json(), Json::array()}) {
                 bool rejected = false;
                 try { restored.set_value("core_notifications", invalid); } catch (...) { rejected = true; }
@@ -235,6 +305,16 @@ int main() {
             check(migrated.value("core_notifications") == policy, "legacy notification preference changed during migration");
             migrated.write();
             check(Settings(legacy).value("core_notifications") == policy, "migrated notification preference did not persist");
+            auto game = root / "legacy-profile.rom";
+            std::ofstream(legacy / "settings.json") << Json{{"core_notifications", enabled},
+                {"profiles", {{Settings::game_identity(game), {{"frontend", {{"core_notifications", !enabled}}}}}}}};
+            Settings profile(legacy); profile.activate_game(game);
+            auto game_policy = enabled ? "none" : "debug";
+            check(profile.value("core_notifications") == game_policy && profile.core_notifications == policy,
+                  "legacy profile notification migration changed inheritance");
+            profile.write();
+            Settings saved(legacy); saved.activate_game(game);
+            check(saved.value("core_notifications") == game_policy, "migrated notification profile did not persist");
         }
         {
             auto invalid = root / "invalid-notification-settings";
@@ -292,11 +372,9 @@ int main() {
         profile_settings.options["fixture"] = "general";
         auto game_a = root / "games/a.cue", game_b = root / "games/b.cue";
         profile_settings.activate_game(game_a);
-        bool global_only = false;
-        try { profile_settings.set_value("rumble", false, true); } catch (...) { global_only = true; }
-        check(global_only && profile_settings.rumble && !profile_settings.overridden("rumble"), "rumble allowed a game override");
-        profile_settings.profiles[profile_settings.active_game]["frontend"]["rumble"] = false;
-        check(profile_settings.value("rumble") == true, "profile bypassed the global rumble policy");
+        profile_settings.set_value("rumble", false, true);
+        check(profile_settings.rumble && profile_settings.value("rumble") == false &&
+              profile_settings.overridden("rumble"), "rumble override changed the global default");
         profile_settings.profiles.clear();
         profile_settings.set_value("fps", true, true);
         profile_settings.set_value("ds_motion_pointer", true, true);

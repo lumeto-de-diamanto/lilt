@@ -848,8 +848,8 @@ static void core_notification_tests(MenuHarness& h, const fs::path& fixture, con
     h.choice("debug");
     require(messages().empty() && Settings(h.settings.root).value("core_notifications") == "debug",
             "pending disabled messages leaked through or enabling did not persist");
-    h.display(true);
-    require(!h.has("core_notifications"), "notification policy was exposed as a per-game preference");
+    h.main(); h.choose("pergame"); h.choose("general");
+    require(h.has("core_notifications"), "per-game notification selector is missing");
     h.main(); h.choose("resume");
 
     // Important messages must remain visible when lower-priority notices flood in.
@@ -879,6 +879,117 @@ static void core_notification_tests(MenuHarness& h, const fs::path& fixture, con
     h.menu.stop_game(); h.frame();
     require(!messages().empty(), "stopping an unloaded core erased its error notification");
     advance(60000); require(messages().empty(), "failed-load notification did not expire");
+}
+
+static void game_global_tests(MenuHarness& h, const fs::path& fixture, const fs::path& root) {
+    auto previous = h.settings;
+    auto game = root / "overrides.rumble-on-load.notice-info.menu";
+    auto other = root / "inherited.rumble-on-load.notice-info.menu";
+    test::write(game, "fixture"); test::write(other, "fixture");
+    h.settings.set_value("rumble", true);
+    h.settings.set_value("core_notifications", "debug");
+    h.settings.set_value("pause_on_controller_disconnect", true);
+    h.settings.set_keyboard_binding(0, "j");
+    h.settings.activate_game(game);
+    h.settings.set_value("rumble", false, true);
+    h.settings.set_value("core_notifications", "none", true);
+    h.settings.write();
+    h.core.load(fixture, game);
+    require(!h.input.rumble_enabled && motors == std::array<Uint16, 2>{} && h.core.take_notifications().empty(),
+            "game output policies were not applied before load callbacks");
+    auto general = [&] { h.main(); h.choose("pergame"); h.choose("general"); };
+    auto controllers = [&] { general(); h.choose("controller-settings"); };
+    general();
+    require(!h.has("directories"), "per-game settings exposed directory controls");
+    h.choose("core_notifications"); h.choice("warning");
+    Settings saved(h.settings.root); saved.activate_game(game);
+    require(saved.value("core_notifications") == "warning" && saved.core_notifications == "debug",
+            "per-game notification edit changed the global policy");
+    auto config = h.settings.config;
+    auto blocked = root / "blocked-game-config"; fs::create_directory(blocked);
+    h.settings.config = blocked;
+    h.choose("core_notifications"); h.choice("debug");
+    h.settings.config = config;
+    require(h.settings.value("core_notifications") == "warning",
+            "failed game notification save changed the policy");
+    retro_message_ext info{"synthetic info", 1000, 1, RETRO_LOG_INFO, RETRO_MESSAGE_TARGET_OSD,
+                           RETRO_MESSAGE_TYPE_NOTIFICATION, -1};
+    retro_message_ext warning = info; warning.level = RETRO_LOG_WARN;
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &info) &&
+            Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &warning), "submit policy probe");
+    auto notes = h.core.take_notifications();
+    require(notes.size() == 1 && notes.front().level == RETRO_LOG_WARN, "game severity did not filter live output");
+    h.choose("core_notifications"); h.choice(nullptr);
+    require(h.settings.value("core_notifications") == "debug" &&
+            !h.settings.overridden("core_notifications"), "notification Default did not restore global policy");
+    controllers();
+    h.choose("rumble"); h.choice(nullptr);
+    require(h.input.rumble_enabled, "rumble Default did not restore global policy");
+    start_rumble();
+    h.choose("rumble"); h.choice(false);
+    require(motors == std::array<Uint16, 2>{} && !h.input.rumble_enabled && h.settings.rumble,
+            "game rumble disable did not stop motors or changed global preference");
+    h.settings.config = blocked;
+    h.choose("rumble"); h.choice(true);
+    h.settings.config = config;
+    require(!h.input.rumble_enabled && h.settings.value("rumble") == false,
+            "failed game settings write changed effective rumble");
+    h.main(); h.choose("settings"); h.choose("controller-settings");
+    h.choose("rumble"); h.choice(true);
+    require(!h.input.rumble_enabled, "editing a global default bypassed the game's override");
+    controllers(); h.choose("keyboard-mapping"); h.choose("keybinding:south"); h.choice("k");
+    saved = Settings(h.settings.root); saved.activate_game(game);
+    require(saved.keyboard_binding(0) == "k" && saved.keyboard_binding(0, false) == "j",
+            "per-game keyboard edit did not persist independently");
+    h.settings.config = blocked;
+    h.choose("keybinding:south"); h.choice("m");
+    h.settings.config = config;
+    require(h.settings.keyboard_binding(0) == "k", "failed game keyboard save changed effective mapping");
+    h.main(); h.choose("settings"); h.choose("controller-settings"); h.choose("keyboard-mapping");
+    h.choose("keybinding:south"); h.choice("l");
+    require(h.settings.keyboard_binding(0) == "k", "editing global keyboard mapping bypassed game override");
+    controllers(); h.choose("keyboard-mapping"); h.choose("keybinding:south"); h.choice(nullptr);
+    require(h.settings.keyboard_binding(0) == "l" && !h.settings.keyboard_binding_overridden(0),
+            "keyboard Default did not follow the edited global mapping");
+    for (bool pause : {false, true}) {
+        h.settings.set_value("pause_on_controller_disconnect", !pause);
+        controllers(); h.choose("pause_on_controller_disconnect"); h.choice(pause);
+        saved = Settings(h.settings.root); saved.activate_game(game);
+        require(saved.value("pause_on_controller_disconnect") == pause &&
+                saved.pause_on_controller_disconnect == !pause, "game disconnect policy did not persist independently");
+        auto id = attach(h);
+        h.main(); h.choose("resume");
+        require(SDL_DetachVirtualJoystick(id), "detach per-game disconnect fixture"); h.frame();
+        require(h.menu.menu == pause && h.core.audio.muted == pause,
+                "controller disconnect did not follow game policy");
+    }
+    general(); h.choose("core_notifications"); h.choice("none");
+    // No menu reapplication: core lifecycle alone must select the right output policies.
+    h.core.load(fixture, other);
+    require(h.input.rumble_enabled && motors[0] == 12000 && !h.core.take_notifications().empty(),
+            "switching games did not restore inherited startup output");
+    h.core.load(fixture, game);
+    require(!h.input.rumble_enabled && motors == std::array<Uint16, 2>{} && h.core.take_notifications().empty(),
+            "reloading a game lost saved output overrides");
+    h.menu.stop_game(); h.frame();
+    require(h.input.rumble_enabled && h.settings.active_game.empty(), "stopping did not restore global output policy");
+    bool failed = false;
+    try { h.core.load(root / "missing-core.so", game); } catch (...) { failed = true; }
+    require(failed && !h.core.loaded && h.settings.active_game.empty() && h.input.rumble_enabled,
+            "failed core open retained game policy");
+    require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &info) &&
+            !h.core.take_notifications().empty(), "failed load did not restore global notification policy");
+    auto rejected = root / "rejected.rumble-on-load.notice-fail";
+    test::write(rejected, "fixture");
+    h.settings.activate_game(rejected);
+    h.settings.set_value("rumble", false, true);
+    h.settings.set_value("core_notifications", "none", true);
+    failed = false;
+    try { h.core.load(fixture, rejected); } catch (...) { failed = true; }
+    require(failed && !h.core.loaded && h.settings.active_game.empty() && h.input.rumble_enabled &&
+            motors == std::array<Uint16, 2>{} && h.core.take_notifications().empty(),
+            "rejected game load emitted disabled output or retained game policy");
+    h.settings = previous; h.settings.write(); h.menu.apply_settings(); h.main();
 }
 
 static void disk_unregister_tests(MenuHarness& h, const fs::path& fixture, const fs::path& game) {
@@ -1016,6 +1127,7 @@ int main(int argc, char** argv) {
         dynamic_option_tests(h, fixture, game);
         disk_unregister_tests(h, fixture, game);
         core_notification_tests(h, fixture, game);
+        game_global_tests(h, fixture, root);
         directory_override_tests(h, root);
         h.main(); h.choose("settings"); h.choose("directories");
         auto replacement = root / "replacement"; fs::create_directories(replacement);

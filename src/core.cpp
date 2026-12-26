@@ -119,8 +119,8 @@ Core* Core::current = nullptr;
 Core::Core(Settings& s, Video& v, Input& i) : settings(s), video(v), input(i) {
     if (current) throw std::runtime_error("Only one core may be active.");
     current = this;
-    input.set_rumble_enabled(settings.rumble);
-    set_notification_level(settings.core_notifications);
+    input.set_rumble_enabled(settings.value("rumble").get<bool>());
+    set_notification_level(settings.value("core_notifications").get<std::string>());
 }
 
 Core::~Core() {
@@ -130,8 +130,6 @@ Core::~Core() {
 
 void Core::load(const fs::path& core_file, const fs::path& content_path) {
     unload();
-    input.set_rumble_enabled(settings.rumble);
-    set_notification_level(settings.core_notifications);
     path = fs::absolute(core_file).lexically_normal();
     game = fs::absolute(content_path).lexically_normal();
     if (!fs::is_regular_file(game)) throw std::runtime_error("Game file not found: " + game.string());
@@ -150,12 +148,12 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
     video.clear_frame();
     input.pc98 = lower(path.filename().string()).find("np2kai") != std::string::npos;
     input.binding_settings = &settings; input.binding_core = lower(path.filename().string());
-    handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
-    if (!handle) {
-        settings.activate_game({});
-        throw std::runtime_error("Cannot load core " + path.string() + ": " + dlerror());
-    }
     try {
+        // Apply the game's policies before init/load callbacks can emit output.
+        input.set_rumble_enabled(settings.value("rumble").get<bool>());
+        set_notification_level(settings.value("core_notifications").get<std::string>());
+        handle = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!handle) throw std::runtime_error("Cannot load core " + path.string() + ": " + dlerror());
 #define LILT_LOAD(name) \
         name = reinterpret_cast<decltype(name)>(dlsym(handle, #name)); \
         if (!name) throw std::runtime_error("Core is missing " #name);
@@ -251,7 +249,12 @@ void Core::unload() {
     input.set_motion_enabled(false);
     input.stop_rumble();
     input.binding_settings = nullptr; input.binding_core.clear();
-    if (!handle) { settings.activate_game({}); return; }
+    if (!handle) {
+        settings.activate_game({});
+        input.set_rumble_enabled(settings.value("rumble").get<bool>());
+        set_notification_level(settings.value("core_notifications").get<std::string>());
+        return;
+    }
     std::string save_error;
     input.release_keys();
     video.begin_core();
@@ -272,6 +275,8 @@ void Core::unload() {
     content.clear(); options.clear(); categories.clear(); active_options.clear(); controllers.clear();
     input_descriptors.clear();
     settings.activate_game({});
+    input.set_rumble_enabled(settings.value("rumble").get<bool>());
+    set_notification_level(settings.value("core_notifications").get<std::string>());
     info = {}; av = {}; input.pc98 = false;
     controllers_dirty = false;
     input.ds_touch = {};

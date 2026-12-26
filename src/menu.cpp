@@ -56,7 +56,7 @@ double Menu::now() { return SDL_GetTicksNS() / 1e9; }
 Menu::Menu(Settings& s, Video& v, Input& i, Core& c)
     : settings(s), video(v), input(i), core(c), last_game_browser(s.browser_start()),
       applied_display(s.display), applied_fullscreen(bool(SDL_GetWindowFlags(v.window) & SDL_WINDOW_FULLSCREEN)) {
-    input.set_rumble_enabled(s.rumble);
+    input.set_rumble_enabled(s.value("rumble").get<bool>());
     for (const auto& [key, warning] : s.directory_warnings) notify(warning, true);
     rebuild();
     check_batteries();
@@ -141,8 +141,8 @@ void Menu::apply_settings(bool controllers) {
         applied_display = display;
         applied_fullscreen = fullscreen;
     }
-    input.set_rumble_enabled(settings.rumble);
-    core.set_notification_level(settings.core_notifications);
+    input.set_rumble_enabled(settings.value("rumble").get<bool>());
+    core.set_notification_level(settings.value("core_notifications").get<std::string>());
     if (!settings.value("ds_motion_pointer").get<bool>()) input.set_motion_enabled(false);
     if (core.loaded) {
         core.refresh_options();
@@ -382,7 +382,7 @@ void Menu::add_binding(unsigned source, bool keyboard, bool per_game) {
         } else if (int index = binding_index(target); index >= 0) return single_line(core.input_label(unsigned(index)));
         return "Unmapped";
     };
-    auto inherited = keyboard ? default_keyboard_binding(source) :
+    auto inherited = keyboard ? (per_game ? settings.keyboard_binding(source, false) : default_keyboard_binding(source)) :
         per_game ? settings.core_binding(core_id, source, false) : default_core_binding(core_id, source);
     row.choices.push_back({"Default (" + label(inherited) + ")", {}, true});
     row.choices.push_back({"Unmapped", "none"});
@@ -393,11 +393,12 @@ void Menu::add_binding(unsigned source, bool keyboard, bool per_game) {
         row.choices.push_back({label(binding_ids[target]), binding_ids[target], false, -1,
                                "input:" + std::string(binding_ids[target])});
     row.choices[1].icon = "zero-config";
-    bool uses_default = keyboard ? !settings.keyboard_bindings.contains(binding_ids[source]) :
+    bool uses_default = keyboard ? (per_game ? !settings.keyboard_binding_overridden(source) :
+        !settings.keyboard_bindings.contains(binding_ids[source])) :
         per_game ? !settings.binding_overridden(core_id, source) :
         !settings.core_bindings.contains(core_id) || !settings.core_bindings[core_id].is_object() ||
             !settings.core_bindings[core_id].contains(binding_ids[source]);
-    auto current = keyboard ? settings.keyboard_binding(source) : settings.core_binding(core_id, source, per_game);
+    auto current = keyboard ? settings.keyboard_binding(source, per_game) : settings.core_binding(core_id, source, per_game);
     if (!uses_default) for (size_t n = 1; n < row.choices.size(); ++n)
         if (row.choices[n].value == current) row.choice = int(n);
     row.value = row.choices[row.choice].label;
@@ -405,7 +406,7 @@ void Menu::add_binding(unsigned source, bool keyboard, bool per_game) {
         Settings previous = settings;
         try {
             auto target = choice.inherit ? "none" : choice.value.get<std::string>();
-            if (keyboard) settings.set_keyboard_binding(source, target, choice.inherit);
+            if (keyboard) settings.set_keyboard_binding(source, target, choice.inherit, per_game);
             else settings.set_core_binding(core_id, source, target, per_game, choice.inherit);
             settings.write();
         } catch (...) { settings = previous; throw; }
@@ -549,24 +550,24 @@ void Menu::rebuild() {
             }
             break;
         case Page::Settings:
-            title = "Global settings";
+            title = per_game ? "Lilt settings" : "Global settings";
             add_navigation("display", "Display", "Configure presentation and scaling.", Page::Display, per_game);
             if (!per_game) add_navigation("directories", "Directories", "Choose core, game and data locations.", Page::Directories);
-            if (!per_game) add_navigation("controller-settings", "Controllers",
-                "Configure rumble, disconnect behavior and keyboard input.", Page::ControllerSettings);
-            if (!per_game) add_frontend("core_notifications", "Core notifications",
-                "Choose the minimum severity of on-screen core messages. Lilt alerts and core logging are unaffected.", false,
+            add_navigation("controller-settings", "Controllers",
+                "Configure rumble, disconnect behavior and keyboard input.", Page::ControllerSettings, per_game);
+            add_frontend("core_notifications", "Core notifications",
+                "Choose the minimum severity of on-screen core messages. Lilt alerts and core logging are unaffected.", per_game,
                 {{"Debug and up", "debug"}, {"Info and up", "info"}, {"Warnings and up", "warning"},
                  {"Errors only", "error"}, {"None", "none"}});
             break;
         case Page::ControllerSettings:
             title = "Controller settings";
             add_frontend("rumble", "Enable rumble",
-                "Allow controller vibration requested by games. Turning this off stops vibration immediately.", false);
+                "Allow controller vibration requested by games. Turning this off stops vibration immediately.", per_game);
             add_frontend("pause_on_controller_disconnect", "Pause on controller disconnect",
-                "Pause gameplay when an assigned controller disconnects. Reconnecting never resumes automatically.", false);
+                "Pause gameplay when an assigned controller disconnects. Reconnecting never resumes automatically.", per_game);
             add_navigation("keyboard-mapping", "Keyboard to RetroPad",
-                "Configure keyboard input for P1. Not used for PC-98.", Page::KeyboardMapping);
+                "Configure keyboard input for P1. Not used for PC-98.", Page::KeyboardMapping, per_game);
             break;
         case Page::Display: {
             title = "Display";
@@ -744,7 +745,7 @@ void Menu::rebuild() {
             title = "Per-game settings";
             add_navigation("console", system_name() + " settings",
                            "Override emulation, controller modes and input mappings for this game.", Page::Console, true);
-            add_navigation("general", "Global settings", "Override display settings for this game.", Page::Settings, true);
+            add_navigation("general", "Lilt settings", "Override display, controller and notification settings for this game.", Page::Settings, true);
             break;
     }
     for (auto& row : rows) {
@@ -844,7 +845,7 @@ void Menu::events() {
             input.removed(event.gdevice.which);
             if (player >= 0) {
                 if (dropdown && dropdown->row.table) dropdown.reset();
-                bool auto_paused = core.loaded && !menu && settings.pause_on_controller_disconnect;
+                bool auto_paused = core.loaded && !menu && settings.value("pause_on_controller_disconnect").get<bool>();
                 if (auto_paused) pause(true);
                 notify(name + " disconnected." + (auto_paused ? " Game paused." : ""), true, player);
             }
@@ -1259,8 +1260,9 @@ void Menu::draw() {
 }
 
 void Menu::draw_notifications() {
-    core.set_notification_level(settings.core_notifications);
-    auto minimum = core_notification_threshold(settings.core_notifications);
+    auto policy = settings.value("core_notifications").get<std::string>();
+    core.set_notification_level(policy);
+    auto minimum = core_notification_threshold(policy);
     std::erase_if(notifications, [minimum](const auto& n) { return n.from_core && unsigned(n.level) < minimum; });
     auto& io = ImGui::GetIO();
     if (io.DisplaySize.x <= 0 || io.DisplaySize.y <= 0) return;

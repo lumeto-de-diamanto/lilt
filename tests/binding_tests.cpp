@@ -92,6 +92,23 @@ int main() {
         settings.set_keyboard_binding(19, "d"); // L-Stick Right.
         clear(); input.keys[RETROK_d] = true; input.apply_bindings();
         check(input.axes[0][0] == 32767, "keyboard to analog direction");
+        settings.activate_game(temp.path / "keyboard.test");
+        settings.set_keyboard_binding(0, "j", false, true);
+        clear(); input.keys[RETROK_k] = true; input.apply_bindings();
+        check(!pressed(0, 9), "game keyboard override did not mask global key");
+        clear(); input.keys[RETROK_j] = true; input.apply_bindings();
+        check(pressed(0, 9) && !pressed(1, 9), "game keyboard key was not routed through P1 core mapping");
+        settings.set_keyboard_binding(0, "none", false, true);
+        clear(); input.keys[RETROK_j] = input.keys[RETROK_k] = true; input.apply_bindings();
+        check(!pressed(0, 9), "game Unmapped did not suppress keyboard input");
+        settings.set_keyboard_binding(0, "", true, true);
+        clear(); input.keys[RETROK_k] = true; input.apply_bindings();
+        check(pressed(0, 9), "game Default did not restore global keyboard input");
+        settings.set_keyboard_binding(0, "j", false, true);
+        settings.activate_game(temp.path / "other-keyboard.test");
+        clear(); input.keys[RETROK_k] = true; input.apply_bindings();
+        check(pressed(0, 9), "keyboard profile leaked into another game");
+        settings.activate_game({});
         for (const auto& key : {"f10", "f11", "escape", "guide"}) {
             bool rejected = false;
             try { settings.set_keyboard_binding(0, key); } catch (...) { rejected = true; }

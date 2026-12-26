@@ -63,8 +63,9 @@ struct Settings {
     void inherit(const std::string& key, bool option = false);
     std::string option_value(const std::string& key) const;
     void set_option(const std::string& key, const std::string& value, bool per_game = false);
-    std::string keyboard_binding(unsigned input) const;
-    void set_keyboard_binding(unsigned input, const std::string& key, bool inherit = false);
+    std::string keyboard_binding(unsigned input, bool per_game = true) const;
+    bool keyboard_binding_overridden(unsigned input) const;
+    void set_keyboard_binding(unsigned input, const std::string& key, bool inherit = false, bool per_game = false);
     std::string core_binding(const std::string& core, unsigned input, bool per_game = true) const;
     bool binding_overridden(const std::string& core, unsigned input) const;
     void set_core_binding(const std::string& core, unsigned input, const std::string& destination,

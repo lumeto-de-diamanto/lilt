@@ -157,6 +157,8 @@ Settings::Settings(fs::path data) {
         for (auto& profile : profiles) {
             if (!profile.is_object() || !profile.contains("frontend") || !profile["frontend"].is_object()) continue;
             auto& frontend = profile["frontend"];
+            if (frontend.contains("core_notifications") && frontend["core_notifications"].is_boolean())
+                frontend["core_notifications"] = frontend["core_notifications"].get<bool>() ? "debug" : "none";
             if (!frontend.contains("ds_gyro_sensitivity")) continue;
             auto shared = frontend.at("ds_gyro_sensitivity");
             for (const auto* key : ds_gyro_sensitivity_keys)
@@ -323,8 +325,6 @@ bool Settings::launch_overridden(const std::string& key, bool option) const {
 }
 
 Json Settings::value(const std::string& key) const {
-    if (key == "rumble") return general_value(key); // A global hardware-output policy, not a game preference.
-    if (key == "core_notifications") return general_value(key);
     if (auto found = launch_frontend.find(key); found != launch_frontend.end()) return found->second;
     // Compose old profiles without rewriting their independent overrides.
     if (int port = ps1_mode_port(key); port >= 0)
@@ -334,6 +334,7 @@ Json Settings::value(const std::string& key) const {
         const auto& result = profiles.at(active_game).at("frontend").at(key);
         if (ds_gyro_axis(key) >= 0 && !valid_ds_gyro_sensitivity(result))
             throw std::runtime_error("Invalid DS gyro sensitivity.");
+        if (key == "core_notifications") core_notification_threshold(result.get<std::string>());
         return result;
     }
     return general_value(key);
@@ -347,8 +348,6 @@ void Settings::set_value(const std::string& key, const Json& new_value, bool per
     } else if (ds_gyro_axis(key) >= 0) {
         if (!valid_ds_gyro_sensitivity(new_value)) throw std::runtime_error("Invalid DS gyro sensitivity.");
     } else if (original.type() != new_value.type()) throw std::runtime_error("Invalid setting type.");
-    if (key == "rumble" && per_game) throw std::runtime_error("Rumble can only be configured globally.");
-    if (key == "core_notifications" && per_game) throw std::runtime_error("Core notifications can only be configured globally.");
     if (int port = ps1_mode_port(key); port >= 0) {
         auto mode = new_value.get<std::string>();
         if (mode != "digital" && mode != "dualshock" && mode != "forced_analog")
@@ -357,6 +356,7 @@ void Settings::set_value(const std::string& key, const Json& new_value, bool per
         // Keep the existing on-disk schema; one dropdown owns both settings.
         set_value("ps1_analog_" + std::to_string(port), mode != "digital", per_game);
         set_option(ps1_force_key(port), mode == "forced_analog" ? "true" : "false", per_game);
+        launch_frontend.erase(key);
         return;
     }
     if (key == "nes_multitap" && !valid_nes_multitap(new_value.get<std::string>()))
@@ -384,6 +384,7 @@ void Settings::inherit(const std::string& key, bool option) {
     if (int port = option ? -1 : ps1_mode_port(key); port >= 0) {
         inherit("ps1_analog_" + std::to_string(port));
         inherit(ps1_force_key(port), true);
+        launch_frontend.erase(key);
         return;
     }
     if (option) launch_options.erase(key);
@@ -411,8 +412,21 @@ void Settings::set_option(const std::string& key, const std::string& new_value, 
     launch_options.erase(key);
 }
 
-std::string Settings::keyboard_binding(unsigned input) const {
+bool Settings::keyboard_binding_overridden(unsigned input) const {
     auto id = binding_ids.at(input);
+    if (active_game.empty() || !profiles.contains(active_game)) return false;
+    const auto& profile = profiles.at(active_game);
+    return profile.contains("keyboard_bindings") && profile["keyboard_bindings"].is_object() &&
+        profile["keyboard_bindings"].contains(id);
+}
+
+std::string Settings::keyboard_binding(unsigned input, bool per_game) const {
+    auto id = binding_ids.at(input);
+    if (per_game && keyboard_binding_overridden(input)) {
+        const auto& value = profiles.at(active_game).at("keyboard_bindings").at(id);
+        if (value.is_string() && valid_binding_key(value.get<std::string>(), false))
+            return value.get<std::string>();
+    }
     if (keyboard_bindings.contains(id) && keyboard_bindings[id].is_string()) {
         auto key = keyboard_bindings[id].get<std::string>();
         if (valid_binding_key(key, false)) return key;
@@ -420,12 +434,22 @@ std::string Settings::keyboard_binding(unsigned input) const {
     return default_keyboard_binding(input);
 }
 
-void Settings::set_keyboard_binding(unsigned input, const std::string& key, bool inherit) {
+void Settings::set_keyboard_binding(unsigned input, const std::string& key, bool inherit, bool per_game) {
     auto id = binding_ids.at(input);
-    if (inherit) keyboard_bindings.erase(id);
+    if (per_game && active_game.empty()) throw std::runtime_error("No game profile is active.");
+    if (inherit) {
+        if (!per_game) keyboard_bindings.erase(id);
+        else if (keyboard_binding_overridden(input)) {
+            auto& profile = profiles[active_game];
+            profile["keyboard_bindings"].erase(id);
+            if (profile["keyboard_bindings"].empty()) profile.erase("keyboard_bindings");
+            if (profile.empty()) profiles.erase(active_game);
+        }
+    }
     else {
         if (!valid_binding_key(key, false)) throw std::runtime_error("Invalid keyboard binding.");
-        keyboard_bindings[id] = key;
+        if (per_game) profiles[active_game]["keyboard_bindings"][id] = key;
+        else keyboard_bindings[id] = key;
     }
 }
 
