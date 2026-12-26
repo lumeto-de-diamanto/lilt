@@ -290,7 +290,9 @@ int main(int argc, char** argv) {
                 {"elapsed_seconds", double(finished - started) / 1e9},
                 {"core_average_ms", average}, {"core_p99_ms", p99}, {"missed_scheduler_deadlines", missed},
                 {"audio_overflows", core.audio.overflows}, {"audio_frames", core.audio.submitted},
-                {"unthrottled", args.unthrottled}, {"note", "Timing does not measure compositor presentation or physical input latency."}};
+                {"audio_dropped_frames", core.audio.dropped_frames}, {"audio_queued_ms", core.audio.queued_ms()},
+                {"unthrottled", args.unthrottled},
+                {"note", "Timing does not measure compositor presentation or physical input latency. Audio queue time excludes device/hardware buffering."}};
             auto text = report.dump(2) + "\n"; atomic_write(fs::absolute(args.report), text.data(), text.size());
             std::cout << text;
         }

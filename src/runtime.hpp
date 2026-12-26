@@ -102,15 +102,23 @@ struct Input {
 };
 
 struct Audio {
+    static constexpr unsigned max_queue_ms = 120;
     SDL_AudioStream* stream = nullptr;
     int rate = 0;
     bool muted = false;
-    uint64_t submitted = 0, overflows = 0;
+    uint64_t submitted = 0, overflows = 0, dropped_frames = 0;
     ~Audio();
     void open(double sample_rate);
     void pause(bool paused);
+    bool sample(int16_t left, int16_t right);
+    bool flush();
+    void discard_pending();
     size_t push(const int16_t* samples, size_t frames);
     double queued_ms() const;
+private:
+    std::array<int16_t, 512> pending_samples{};
+    size_t pending_frames = 0;
+    size_t submit(const int16_t* samples, size_t frames);
 };
 
 struct Option {

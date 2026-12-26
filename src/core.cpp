@@ -192,7 +192,8 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
             catch (const std::exception& e) { current->callback_error = e.what(); }
         });
         retro_set_audio_sample([](int16_t l, int16_t r) {
-            int16_t frame[2]{l, r}; current->audio.push(frame, 1);
+            if (!current->audio.sample(l, r) && current->callback_error.empty())
+                current->callback_error = std::string("Audio: ") + SDL_GetError();
         });
         retro_set_audio_sample_batch([](const int16_t* samples, size_t frames) {
             return current->audio.push(samples, frames);
@@ -319,12 +320,15 @@ void Core::run() {
     }
     last_frame_ns = start;
     if (buffer_status.callback) {
-        unsigned occupancy = unsigned(std::clamp(audio.queued_ms() / 120.0 * 100, 0.0, 100.0));
-        buffer_status.callback(true, occupancy, audio.queued_ms() < 8);
+        double queued = audio.queued_ms();
+        unsigned occupancy = unsigned(std::clamp(queued / Audio::max_queue_ms * 100, 0.0, 100.0));
+        buffer_status.callback(true, occupancy, queued < 8);
     }
     video.begin_core();
     retro_run();
     video.end_core();
+    if (!audio.flush() && callback_error.empty())
+        callback_error = std::string("Audio: ") + SDL_GetError();
     input.ds_touch.finish_frame(input.state(0, RETRO_DEVICE_JOYPAD, 0, RETRO_DEVICE_ID_JOYPAD_R2));
     core_ms = double(SDL_GetTicksNS() - start) / 1e6;
     ++frames;
@@ -789,6 +793,7 @@ bool Core::environment(unsigned cmd, void* data) {
                 if (pending.stream) {
                     std::swap(audio.stream, pending.stream);
                     std::swap(audio.rate, pending.rate);
+                    audio.discard_pending();
                 }
             }
             av = next;

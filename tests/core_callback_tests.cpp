@@ -13,12 +13,14 @@ static void check(bool ok, const char* message) {
     if (!ok) throw std::runtime_error(message);
 }
 
-static bool fail_audio_open = false, fail_audio_resume = false;
+static bool fail_audio_open = false, fail_audio_resume = false, fail_audio_put = false;
+static bool memory_audio_resume = false;
 static std::set<SDL_AudioStream*> audio_streams;
 extern "C" SDL_AudioStream* SDLCALL __real_SDL_OpenAudioDeviceStream(
     SDL_AudioDeviceID, const SDL_AudioSpec*, SDL_AudioStreamCallback, void*);
 extern "C" bool SDLCALL __real_SDL_ResumeAudioStreamDevice(SDL_AudioStream*);
 extern "C" void SDLCALL __real_SDL_DestroyAudioStream(SDL_AudioStream*);
+extern "C" bool SDLCALL __real_SDL_PutAudioStreamData(SDL_AudioStream*, const void*, int);
 extern "C" SDL_AudioStream* SDLCALL __wrap_SDL_OpenAudioDeviceStream(
     SDL_AudioDeviceID device, const SDL_AudioSpec* spec, SDL_AudioStreamCallback callback, void* userdata) {
     if (fail_audio_open) { SDL_SetError("Injected audio device open failure"); return nullptr; }
@@ -28,7 +30,12 @@ extern "C" SDL_AudioStream* SDLCALL __wrap_SDL_OpenAudioDeviceStream(
 }
 extern "C" bool SDLCALL __wrap_SDL_ResumeAudioStreamDevice(SDL_AudioStream* stream) {
     if (fail_audio_resume) return SDL_SetError("Injected audio device resume failure");
+    if (memory_audio_resume && !SDL_GetAudioStreamDevice(stream)) return true;
     return __real_SDL_ResumeAudioStreamDevice(stream);
+}
+extern "C" bool SDLCALL __wrap_SDL_PutAudioStreamData(SDL_AudioStream* stream, const void* data, int bytes) {
+    if (fail_audio_put) return SDL_SetError("Injected audio submission failure");
+    return __real_SDL_PutAudioStreamData(stream, data, bytes);
 }
 extern "C" void SDLCALL __wrap_SDL_DestroyAudioStream(SDL_AudioStream* stream) {
     audio_streams.erase(stream);
@@ -93,9 +100,150 @@ static void audio_open_tests() {
         audio.open(32000);
         check(audio.rate == 32000 && !SDL_AudioStreamDevicePaused(audio.stream),
               "audio reopen did not recover after a device failure");
+        check(SDL_PauseAudioStreamDevice(audio.stream), "freeze private audio output");
+        for (int n = 0; n < 7; ++n) check(audio.sample(int16_t(n), int16_t(-n)), "stage audio before replacement");
+        double pending_ms = audio.queued_ms();
+        for (bool resume : {false, true}) {
+            fail_audio_open = !resume; fail_audio_resume = resume;
+            bool failed = false;
+            try { audio.open(44100); } catch (const std::runtime_error&) { failed = true; }
+            fail_audio_open = fail_audio_resume = false;
+            check(failed && audio.rate == 32000 && std::abs(audio.queued_ms() - pending_ms) < .0001,
+                  "failed replacement lost pending individual samples");
+        }
+        audio.open(32000);
+        check(std::abs(audio.queued_ms() - pending_ms) < .0001, "unchanged audio rate discarded pending samples");
+        audio.open(44100);
+        check(audio.queued_ms() == 0, "replacement reinterpreted old samples at a new rate");
     }
     check(audio_streams.empty(), "audio destruction leaked a stream");
     std::cout << "PASS: audio open/resume failure rollback, rate validation, paused state, retry and stream cleanup\n";
+}
+
+static std::vector<int16_t> audio_pattern(size_t frames, unsigned seed = 1) {
+    std::vector<int16_t> samples(frames * 2);
+    for (size_t n = 0; n < frames; ++n) {
+        samples[n * 2] = int16_t(int((n * 37 + seed) % 20001) - 10000);
+        samples[n * 2 + 1] = int16_t(int((n * 53 + seed * 7) % 18001) - 9000);
+    }
+    return samples;
+}
+
+static void memory_audio(Audio& audio, int rate = 48000) {
+    SDL_AudioSpec spec{SDL_AUDIO_S16, 2, rate};
+    audio.stream = SDL_CreateAudioStream(&spec, &spec);
+    check(audio.stream, "create private memory audio output");
+    audio.rate = rate;
+}
+
+static std::vector<int16_t> read_audio(Audio& audio) {
+    check(SDL_FlushAudioStream(audio.stream), "finish memory audio output");
+    int bytes = SDL_GetAudioStreamAvailable(audio.stream);
+    check(bytes >= 0 && bytes % 4 == 0, "invalid stereo output size");
+    std::vector<int16_t> samples(size_t(bytes) / sizeof(int16_t));
+    if (bytes) check(SDL_GetAudioStreamData(audio.stream, samples.data(), bytes) == bytes, "read memory audio output");
+    return samples;
+}
+
+static void audio_data_tests() {
+    for (int rate : {8000, 44100, 48000, 192000, 384000}) {
+        Audio audio; memory_audio(audio, rate);
+        auto mixed = audio_pattern(901);
+        for (size_t n = 0; n < 303; ++n) check(audio.sample(mixed[n * 2], mixed[n * 2 + 1]), "queue individual samples");
+        check(audio.push(mixed.data() + 303 * 2, 317) == 317, "queue interleaved audio batch");
+        for (size_t n = 620; n < mixed.size() / 2; ++n)
+            check(audio.sample(mixed[n * 2], mixed[n * 2 + 1]), "queue trailing individual samples");
+        check(std::abs(audio.queued_ms() - 901000.0 / rate) < .0001, "audio queue report omitted pending samples");
+        check(audio.flush() && audio.flush() && read_audio(audio) == mixed,
+              "mixed callbacks lost/repeated a tail or changed sample order/channel routing");
+        check(audio.push(nullptr, 1) == 0 && audio.push(nullptr, 0) == 0, "invalid or empty audio batch was consumed");
+        auto prefix = audio_pattern(size_t(rate) * 80 / 1000);
+        auto burst = audio_pattern(size_t(rate), 13);
+        check(audio.push(prefix.data(), prefix.size() / 2) == prefix.size() / 2 &&
+              audio.push(burst.data(), burst.size() / 2) == burst.size() / 2,
+              "bounded audio did not consume its input");
+        check(audio.queued_ms() <= 120.001, "oversized core batch exceeded the audio latency bound");
+        auto output = read_audio(audio);
+        auto expected = prefix;
+        expected.insert(expected.end(), burst.begin(), burst.begin() + size_t(rate) * 40 / 1000 * 2);
+        check(output == expected, "overflow changed sample order, channel routing or already queued audio");
+        check(audio.dropped_frames == burst.size() / 2 - size_t(rate) * 40 / 1000,
+              "audio overflow report did not account for discarded samples");
+        auto recovered = audio_pattern(23, 29);
+        check(audio.push(recovered.data(), recovered.size() / 2) == recovered.size() / 2 &&
+              read_audio(audio) == recovered, "audio did not recover after a stalled output drained");
+        for (size_t n = 0; n < recovered.size() / 2; ++n)
+            check(audio.sample(recovered[n * 2], recovered[n * 2 + 1]), "stage pause fixture");
+        audio.pause(true);
+        check(audio.queued_ms() == 0 && audio.sample(100, -100) &&
+              audio.push(recovered.data(), recovered.size() / 2) == recovered.size() / 2 &&
+              audio.flush() && read_audio(audio).empty(), "paused audio retained or submitted stale samples");
+        audio.muted = false; // This destination is an unbound memory stream.
+        check(audio.push(recovered.data(), recovered.size() / 2) == recovered.size() / 2 &&
+              read_audio(audio) == recovered, "audio resumed with stale samples");
+    }
+    {
+        Audio audio; memory_audio(audio);
+        auto first = audio_pattern(19), second = audio_pattern(37, 43);
+        for (size_t n = 0; n < first.size() / 2; ++n)
+            check(audio.sample(first[n * 2], first[n * 2 + 1]), "stage submission failure fixture");
+        fail_audio_put = true;
+        bool preserved = !audio.flush() && audio.push(second.data(), second.size() / 2) == 0;
+        fail_audio_put = false;
+        check(preserved, "audio submission failure was not reported");
+        auto expected = first; expected.insert(expected.end(), second.begin(), second.end());
+        check(audio.push(second.data(), second.size() / 2) == second.size() / 2 &&
+              audio.flush() && read_audio(audio) == expected, "audio retry lost or duplicated pending samples");
+    }
+    std::cout << "PASS: sample/batch stereo equivalence, bounded latency, overflow accounting, pause and submission recovery\n";
+}
+
+static void audio_sample_callback_tests(Core& core, const fs::path& fixture, const fs::path& root) {
+    memory_audio_resume = true;
+    struct Guard { ~Guard() { memory_audio_resume = fail_audio_put = false; } } guard;
+    auto destination = [&] {
+        core.audio.pause(true);
+        SDL_DestroyAudioStream(core.audio.stream); core.audio.stream = nullptr;
+        memory_audio(core.audio, int(core.av.timing.sample_rate));
+        core.audio.muted = false;
+    };
+    for (const char* mode : {".audio-single", ".audio-mixed"}) {
+        auto game = root / ("samples" + std::string(mode));
+        std::ofstream(game) << "fixture";
+        core.load(fixture, game); destination();
+        for (unsigned frame = 0; frame < 3; ++frame) {
+            core.run();
+            check(read_audio(core.audio) == audio_pattern(782, frame + 1),
+                  "core callback output lost a frame tail or changed sample order/channels");
+        }
+        check(core.audio.sample(121, -121), "stage pre-reset sample");
+        core.reset(); core.run();
+        check(read_audio(core.audio) == audio_pattern(782), "reset replayed pending pre-reset audio");
+        auto staged = audio_pattern(17, 29);
+        for (size_t n = 0; n < staged.size() / 2; ++n)
+            check(core.audio.sample(staged[n * 2], staged[n * 2 + 1]), "stage AV change audio");
+        auto next = core.av; next.timing.sample_rate = 48000;
+        fail_audio_open = true;
+        bool rejected = !Core::environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &next);
+        fail_audio_open = false;
+        check(rejected && core.audio.flush() && read_audio(core.audio) == staged,
+              "rejected AV update discarded pending audio");
+        check(core.audio.sample(123, -123), "stage accepted AV change audio");
+        check(Core::environment_cb(RETRO_ENVIRONMENT_SET_SYSTEM_AV_INFO, &next) && core.audio.queued_ms() == 0,
+              "AV rate change reinterpreted pending samples in its new stream");
+        destination();
+        fail_audio_put = true;
+        bool failed = false;
+        try { core.run(); } catch (const std::runtime_error&) { failed = true; }
+        fail_audio_put = false;
+        check(failed && !core.callback_error.empty() && SDL_GL_GetCurrentContext() == core.video.frontend,
+              "individual-sample output failure was not recoverable/reported");
+        core.reset(); core.run();
+        check(read_audio(core.audio) == audio_pattern(782), "reset did not recover cleanly from audio submission failure");
+        core.unload();
+        SDL_DestroyAudioStream(core.audio.stream); core.audio.stream = nullptr; core.audio.rate = 0;
+    }
+    std::cout << "PASS: real single/mixed Libretro callbacks, frame tails, reset, AV rollback and submission failure recovery\n";
 }
 
 static void audio_av_tests(Core& core, const fs::path& fixture, const fs::path& root) {
@@ -575,6 +723,7 @@ int main(int argc, char** argv) {
         check(SDL_Init(SDL_INIT_VIDEO | SDL_INIT_AUDIO | SDL_INIT_GAMEPAD), SDL_GetError());
         struct SDLGuard { ~SDLGuard() { SDL_Quit(); } } sdl;
         audio_open_tests();
+        audio_data_tests();
         Settings settings(temporary.path);
         settings.fullscreen = false;
         settings.rumble = false;
@@ -630,6 +779,7 @@ int main(int argc, char** argv) {
         core.unload();
         std::cout << "PASS: mGBA SRAM/EEPROM restore sizes, erased padding and scoped mismatch protection\n";
         audio_av_tests(core, argv[1], temporary.path);
+        audio_sample_callback_tests(core, argv[1], temporary.path);
         null_argument_tests(core, argv[1], temporary.path);
         vfs_tests(temporary.path);
         option_api_tests(core, argv[1], game);

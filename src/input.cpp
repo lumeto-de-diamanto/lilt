@@ -485,10 +485,12 @@ void Audio::open(double sample_rate) {
     if (stream) SDL_DestroyAudioStream(stream);
     stream = next.release();
     rate = wanted;
+    discard_pending(); // Never reinterpret old-rate samples in the new stream.
     std::cerr << "Audio: " << SDL_GetCurrentAudioDriver() << ", " << rate << " Hz\n";
 }
 
 void Audio::pause(bool paused) {
+    discard_pending();
     if (stream) {
         SDL_ClearAudioStream(stream);
         if (paused) SDL_PauseAudioStreamDevice(stream);
@@ -498,18 +500,50 @@ void Audio::pause(bool paused) {
     muted = paused;
 }
 
+void Audio::discard_pending() { pending_frames = 0; }
+
+bool Audio::sample(int16_t left, int16_t right) {
+    if (!stream || muted) return true;
+    if (pending_frames == pending_samples.size() / 2 && !flush()) return false;
+    pending_samples[pending_frames * 2] = left;
+    pending_samples[pending_frames * 2 + 1] = right;
+    ++pending_frames;
+    return pending_frames < pending_samples.size() / 2 || flush();
+}
+
+bool Audio::flush() {
+    // Submit the frontend's partial chunk, not SDL's resampler tail.
+    if (!pending_frames) return true;
+    if (submit(pending_samples.data(), pending_frames) != pending_frames) return false;
+    discard_pending();
+    return true;
+}
+
 size_t Audio::push(const int16_t* data, size_t frames) {
     if (!stream || muted) return frames;
-    if (queued_ms() > 120) {
-        ++overflows;
-        return frames; // Bounded latency on a stalled output, not an unbounded queue.
-    }
-    if (frames > size_t(INT_MAX / 4) || !SDL_PutAudioStreamData(stream, data, int(frames * 4))) return 0;
-    submitted += frames;
+    if (!frames) return 0;
+    if (!data || frames > size_t(INT_MAX / 4)) return 0;
+    // A core may mix individual samples and batches within one frame.
+    if (!flush()) return 0;
+    return submit(data, frames);
+}
+
+size_t Audio::submit(const int16_t* data, size_t frames) {
+    if (!stream || muted) return frames;
+    int queued = SDL_GetAudioStreamQueued(stream);
+    if (queued < 0) return 0;
+    size_t limit = size_t(rate) * max_queue_ms / 1000 * 4;
+    size_t available = size_t(queued) < limit ? (limit - size_t(queued)) / 4 : 0;
+    size_t accepted = std::min(frames, available);
+    if (accepted && !SDL_PutAudioStreamData(stream, data, int(accepted * 4))) return 0;
+    submitted += accepted;
+    if (accepted < frames) { ++overflows; dropped_frames += frames - accepted; }
+    // Consume overflow without blocking emulation or accumulating stale audio,
+    // including when a single oversized core batch exceeds the entire budget.
     return frames;
 }
 
 double Audio::queued_ms() const {
     if (!stream || !rate) return 0;
-    return double(std::max(0, SDL_GetAudioStreamQueued(stream))) * 1000.0 / (rate * 4);
+    return (double(std::max(0, SDL_GetAudioStreamQueued(stream))) / 4 + pending_frames) * 1000.0 / rate;
 }

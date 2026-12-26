@@ -12,6 +12,8 @@
 static retro_environment_t environment;
 static retro_video_refresh_t video;
 static retro_audio_sample_batch_t audio;
+static retro_audio_sample_t audio_sample;
+static bool single_audio = false, mixed_audio = false;
 static retro_input_poll_t poll;
 static retro_input_state_t input;
 static std::array<unsigned char, 32> ram{};
@@ -28,6 +30,23 @@ static bool initialized = false;
 static std::array<unsigned, 2> devices{};
 static unsigned disc_index = 0;
 static bool disc_ejected = false;
+
+static void emit_audio() {
+    std::array<int16_t, 1564> sound{};
+    if (single_audio || mixed_audio) {
+        for (unsigned n = 0; n < sound.size() / 2; ++n) {
+            sound[n * 2] = int16_t(int((n * 37 + frame + 1) % 20001) - 10000);
+            sound[n * 2 + 1] = int16_t(int((n * 53 + (frame + 1) * 7) % 18001) - 9000);
+        }
+        for (unsigned n = 0; n < sound.size() / 2;) {
+            if (mixed_audio && n == 17) {
+                audio(sound.data() + n * 2, 746); n += 746;
+            } else {
+                audio_sample(sound[n * 2], sound[n * 2 + 1]); ++n;
+            }
+        }
+    } else audio(sound.data(), sound.size() / 2);
+}
 
 static void require_initialized() {
     // Like Mesen, callback setters depend on objects created during retro_init.
@@ -95,13 +114,14 @@ void retro_set_environment(retro_environment_t callback) {
     environment(RETRO_ENVIRONMENT_SET_CONTROLLER_INFO, ports);
 }
 void retro_set_video_refresh(retro_video_refresh_t callback) { require_initialized(); video = callback; }
-void retro_set_audio_sample(retro_audio_sample_t) { require_initialized(); }
+void retro_set_audio_sample(retro_audio_sample_t callback) { require_initialized(); audio_sample = callback; }
 void retro_set_audio_sample_batch(retro_audio_sample_batch_t callback) { require_initialized(); audio = callback; }
 void retro_set_input_poll(retro_input_poll_t callback) { require_initialized(); poll = callback; }
 void retro_set_input_state(retro_input_state_t callback) { require_initialized(); input = callback; }
 void retro_init() {
     initialized = true;
-    video = nullptr; audio = nullptr; poll = nullptr; input = nullptr;
+    video = nullptr; audio = nullptr; audio_sample = nullptr; poll = nullptr; input = nullptr;
+    single_audio = mixed_audio = false;
     frame = 0; ram.fill(0); devices.fill(0); hardware = context_live = hardware_resize = false;
     hardware_size = "initial"; hardware_av = {{64, 48, 96, 80, 4.f / 3.f}, {56.4, 44100}};
     hardware_requested_av = hardware_av; hardware_render_width = 64; hardware_render_height = 48;
@@ -117,6 +137,8 @@ void retro_get_system_av_info(retro_system_av_info* info) {
     *info = {{64, 48, 96, 80, 4.f / 3.f}, {56.4, 44100}};
 }
 bool retro_load_game(const retro_game_info* game) {
+    single_audio = std::strstr(game->path, ".audio-single");
+    mixed_audio = std::strstr(game->path, ".audio-mixed");
     if (std::strstr(game->path, ".notice")) {
         char text[] = "arbitrary core notification\nwith additional details";
         auto level = std::strstr(game->path, ".notice-info") ? RETRO_LOG_INFO : RETRO_LOG_ERROR;
@@ -303,8 +325,7 @@ void retro_run() {
         glClearColor(0, 1, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
         glDisable(GL_SCISSOR_TEST);
         video(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);
-        std::array<int16_t, 1564> sound{};
-        audio(sound.data(), 782);
+        emit_audio();
         ++frame;
         return;
     }
@@ -316,8 +337,7 @@ void retro_run() {
     }
     video(format == RETRO_PIXEL_FORMAT_XRGB8888 ? static_cast<void*>(pixels32.data()) : pixels16.data(),
           64, 48, 68 * (format == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2));
-    std::array<int16_t, 1564> sound{};
-    audio(sound.data(), 782);
+    emit_audio();
     ++frame;
 }
 }

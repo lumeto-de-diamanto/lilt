@@ -168,10 +168,10 @@ if(BUILD_TESTING)
   target_compile_definitions(core_callback_tests PRIVATE GL_GLEXT_PROTOTYPES)
   target_compile_options(core_callback_tests PRIVATE -Wall -Wextra -Wpedantic)
   target_link_libraries(core_callback_tests PRIVATE lilt_ui nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
-  # Inject device-open/resume failures without affecting production audio.
+  # Inject audio open/resume/submission failures without affecting production.
   target_link_options(core_callback_tests PRIVATE
     "-Wl,--wrap=SDL_OpenAudioDeviceStream" "-Wl,--wrap=SDL_ResumeAudioStreamDevice"
-    "-Wl,--wrap=SDL_DestroyAudioStream")
+    "-Wl,--wrap=SDL_DestroyAudioStream" "-Wl,--wrap=SDL_PutAudioStreamData")
   add_executable(runtime_tests tests/runtime_tests.cpp src/core.cpp src/video.cpp src/input.cpp src/storage.cpp)
   target_include_directories(runtime_tests PRIVATE src ${libretro_SOURCE_DIR}/include)
   target_compile_definitions(runtime_tests PRIVATE GL_GLEXT_PROTOTYPES)
