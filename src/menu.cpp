@@ -150,11 +150,29 @@ void Menu::apply_settings(bool controllers) {
     }
 }
 
-void Menu::stop_game() {
-    try { core.unload(); } catch (const std::exception& e) { report_error("Save data could not be written.", e); }
+void Menu::stop_game() { finish_game(false); }
+
+void Menu::request_quit() { finish_game(true); }
+
+void Menu::finish_game(bool quitting, bool discard_save) {
+    pause(true);
+    if (quitting) {
+        // A broken save location must not prevent writing otherwise-writable
+        // settings. Menu edits are also persisted when they are committed.
+        try { settings.remember_browser(game_browser_path()); settings.write(); }
+        catch (const std::exception& e) { report_error("Settings could not be written.", e); }
+    }
+    try { core.unload(discard_save); }
+    catch (const std::exception& e) {
+        report_error("Save data could not be written. Your game is still loaded.", e);
+        save_failure_quit = quitting;
+        go(Page::SaveFailure);
+        return;
+    }
     video.clear_frame();
     try { apply_settings(); } catch (const std::exception& e) { report_error("Display could not be changed.", e); }
     pause(true);
+    if (quitting) quit = true;
 }
 
 std::string Menu::core_name(const fs::path& path) {
@@ -458,15 +476,21 @@ void Menu::browse(const fs::path& directory) {
 }
 
 void Menu::launch(const fs::path& path) {
+    bool launched = false;
     try {
         core.load(path, pending_game);
+        launched = true;
         apply_settings(true);
         settings.preferred_cores[Settings::game_identity(pending_game)] = path.string();
         settings.remember_browser(last_game_browser);
         settings.write();
         pause(false);
     } catch (const std::exception& e) {
-        try { core.unload(); apply_settings(); } catch (const std::exception& cleanup) { std::cerr << cleanup.what() << '\n'; }
+        // A failed preflight save leaves the original game live. Do not unload
+        // it accidentally while handling a failed replacement launch.
+        if (launched || !core.loaded)
+            try { core.unload(); apply_settings(); } catch (const std::exception& cleanup) { std::cerr << cleanup.what() << '\n'; }
+        if (core.loaded) pause(true);
         report_error("Game could not be loaded.", e);
     }
 }
@@ -502,7 +526,7 @@ void Menu::rebuild() {
             });
             add_navigation("controllers", "Controllers", "Assign connected controllers to player slots.", Page::Controllers);
             add_navigation("settings", "Global settings", "Configure display and directories.", Page::Settings);
-            action("quit", "Quit", "Quit Lilt.", [this] { quit = true; });
+            action("quit", "Quit", "Quit Lilt.", [this] { request_quit(); });
             break;
         }
         case Page::Controllers:
@@ -747,6 +771,30 @@ void Menu::rebuild() {
                            "Override emulation, controller modes and input mappings for this game.", Page::Console, true);
             add_navigation("general", "Lilt settings", "Override display, controller and notification settings for this game.", Page::Settings, true);
             break;
+        case Page::SaveFailure:
+        case Page::DiscardSave: {
+            bool confirming = location.page == Page::DiscardSave;
+            title = confirming ? "Discard unsaved progress?" : "Save failed — game retained";
+            auto action = [&](const char* id, const char* label, const char* description,
+                              const char* icon, std::function<void()> fn) {
+                Row row; row.id = id; row.label = label; row.description = description;
+                row.icon = icon; row.action = std::move(fn); rows.push_back(std::move(row));
+            };
+            if (confirming) {
+                action("confirm-discard-save", save_failure_quit ? "Discard and quit" : "Discard and stop",
+                    "Lose progress that has not reached disk. This cannot be undone.",
+                    save_failure_quit ? "power" : "player-stop", [this] { finish_game(save_failure_quit, true); });
+            } else {
+                action("retry-save", "Retry saving", "Save the retained game, then complete the requested stop or quit.",
+                    "device-floppy", [this] { finish_game(save_failure_quit); });
+                action("cancel-save", "Keep playing", "Cancel stopping or quitting and resume the retained game.",
+                    "player-play", [this] { pause(false); });
+                action("discard-save", save_failure_quit ? "Discard and quit…" : "Discard and stop…",
+                    "Review before discarding unsaved progress.",
+                    save_failure_quit ? "power" : "player-stop", [this] { go(Page::DiscardSave); });
+            }
+            break;
+        }
     }
     for (auto& row : rows) {
         if (row.icon.empty() && !row.back && row.player < 0)
@@ -814,7 +862,7 @@ void Menu::command(int action) {
 void Menu::events() {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
-        if (event.type == SDL_EVENT_QUIT) { quit = true; continue; }
+        if (event.type == SDL_EVENT_QUIT) { request_quit(); continue; }
         if (event.type == SDL_EVENT_GAMEPAD_ADDED) {
             bool known = std::any_of(input.pads.begin(), input.pads.end(), [&](auto pad) {
                 return pad && SDL_GetGamepadID(pad) == event.gdevice.which;
@@ -1067,7 +1115,8 @@ void Menu::draw_row(ImDrawList* d, const Row& row, float y, bool focused) {
     float height = row.table ? 35.f : 44.f;
     const bool immediate = !row.table && !row.back && row.choices.empty() &&
         (row.id == "resume" || row.id == "reset" || row.id == "stop" ||
-         row.id == "quit" || row.id == "select-directory");
+         row.id == "quit" || row.id == "select-directory" || row.id == "retry-save" ||
+         row.id == "cancel-save" || row.id == "confirm-discard-save");
     ImU32 accent = row.back ? IM_COL32(184, 203, 212, 255) : highlight;
     using Role = MenuPalette::Role;
     // Reuse the immediate-action classification for both color and chevrons.

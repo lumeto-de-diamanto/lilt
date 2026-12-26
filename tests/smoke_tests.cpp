@@ -142,6 +142,25 @@ static void settling_clock_tests(const Frontend& app) {
     }
 }
 
+static void save_failure_tests(const Frontend& app) {
+    auto game = app.root / "autosave.save-unavailable.8888";
+    auto data = app.root / "save-failure-data", report = app.root / "save-failure-report.json";
+    test::write(game, "fixture");
+    test::write(data / "settings.json", Json{{"fullscreen", false}, {"core_notifications", "none"}}.dump());
+    app.run({"--core", app.fixture.string(), "--game", game.string(), "--data-dir", data.string(),
+             "--frames", "1801", "--unthrottled", "--hidden", "--report", report.string()}, false);
+    auto stats = Json::parse(test::read(report));
+    require(stats["frames"] == 1801, "autosave failure stopped frontend emulation");
+    auto notes = stats["menu"]["notification_details"];
+    require(std::any_of(notes.begin(), notes.end(), [](const auto& note) {
+        return note.value("source", "") == "frontend" && note.value("error", false);
+    }), "autosave failure did not produce a frontend alert with core messages disabled");
+    auto settings = Json::parse(test::read(data / "settings.json"));
+    require(settings.contains("options") && settings["options"]["fixture_color"] == "red" &&
+            settings["core_notifications"] == "none",
+            "bounded final-save failure skipped independent settings persistence");
+}
+
 static void software_tests(const Frontend& app) {
     for (const char* extension : {"8888", "565", "1555"}) {
         auto game = app.root / (std::string("color.") + extension);
@@ -447,6 +466,7 @@ int main(int argc, char** argv) {
         Frontend app{fs::absolute(argv[1]), fs::absolute(argv[2]), environment.root};
         software_tests(app);
         settling_clock_tests(app);
+        save_failure_tests(app);
         hardware_test(app);
         cli_override_tests(app);
         overlay_and_startup_tests(app);

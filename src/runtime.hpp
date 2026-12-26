@@ -158,6 +158,7 @@ struct Core {
     fs::path path, game;
     std::string system_dir, save_dir, content_dir, core_path, game_path;
     std::string callback_error;
+    std::string autosave_error, pending_autosave_error;
     std::mutex notification_mutex;
     unsigned notification_minimum = 0; // Protected by notification_mutex, including worker-thread submissions.
     std::deque<CoreNotification> pending_notifications;
@@ -192,12 +193,13 @@ struct Core {
     Core(Settings& settings, Video& video, Input& input);
     ~Core();
     void load(const fs::path& core, const fs::path& content_path);
-    void unload();
+    void unload(bool discard_save = false);
     void reset();
     void run();
     void configure_controllers();
     void set_ps1_analog(unsigned port, bool enabled);
     void save_memory(bool restore = false);
+    std::string take_autosave_error();
     void change_option(const std::string& key, const std::string& value, bool per_game = false, bool temporary = false);
     void refresh_options();
     void poll_pointer();

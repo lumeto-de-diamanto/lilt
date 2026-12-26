@@ -992,6 +992,74 @@ static void game_global_tests(MenuHarness& h, const fs::path& fixture, const fs:
     h.settings = previous; h.settings.write(); h.menu.apply_settings(); h.main();
 }
 
+static void save_failure_tests(MenuHarness& h, const fs::path& fixture, const fs::path& root) {
+    auto previous = h.settings;
+    auto game = root / "save-failure-recovery.menu"; test::write(game, "fixture");
+    auto ram = [&] { return static_cast<unsigned char*>(h.core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM)); };
+    h.core.load(fixture, game); ram()[20] = 17; h.core.save_memory();
+    auto save = fs::path(h.core.save_dir) / "save-failure-recovery.srm";
+    ram()[20] = 173;
+    {
+        test::UnavailableDirectory unavailable(h.core.save_dir);
+        h.main(); start_rumble();
+        auto count = notices(h);
+        h.choose("stop");
+        require(h.core.loaded && h.core.audio.muted && h.menu.menu && !h.menu.quit && ram()[20] == 173 &&
+                motors == std::array<Uint16, 2>{} && h.settings.active_game == Settings::game_identity(game),
+                "failed stop lost progress, kept rumbling or left gameplay active");
+        error_notice(h, count);
+        require(h.has("retry-save") && h.has("cancel-save") && h.has("discard-save"), "save recovery controls missing");
+        h.visible_controls();
+        h.choose("retry-save");
+        require(h.core.loaded && ram()[20] == 173 && h.has("retry-save"), "failed retry discarded retained progress");
+        h.choose("discard-save");
+        require(h.core.loaded && h.has("confirm-discard-save"), "discard happened without confirmation");
+        h.choose("back"); h.choose("cancel-save");
+        require(h.core.loaded && !h.menu.menu && !h.menu.quit, "cancel did not keep playing");
+        h.core.run();
+        require(ram()[20] == 173, "continued gameplay lost retained progress");
+        h.main(); h.choose("stop");
+        unavailable.restore();
+        h.choose("retry-save");
+        require(!h.core.loaded && !h.menu.quit && static_cast<unsigned char>(test::read(save)[20]) == 173,
+                "successful retry did not save and finish stopping");
+    }
+    h.core.load(fixture, game); ram()[20] = 211;
+    {
+        test::UnavailableDirectory unavailable(h.core.save_dir);
+        h.settings.fps = !Settings(h.settings.root).fps;
+        h.main(); h.choose("quit");
+        require(h.core.loaded && !h.menu.quit && ram()[20] == 211 && h.has("retry-save") &&
+                Settings(h.settings.root).fps == h.settings.fps,
+                "failed quit destroyed progress, exited or skipped independent settings persistence");
+        h.choose("cancel-save");
+        SDL_Event close{}; close.type = SDL_EVENT_QUIT;
+        require(SDL_PushEvent(&close), "push window-close request"); h.frame();
+        require(h.core.loaded && !h.menu.quit && h.menu.menu && h.has("retry-save") && ram()[20] == 211,
+                "window close bypassed save recovery");
+        unavailable.restore();
+        h.choose("retry-save");
+        require(h.menu.quit && !h.core.loaded && static_cast<unsigned char>(test::read(save)[20]) == 211,
+                "successful quit retry did not persist progress before exiting");
+        h.menu.quit = false;
+    }
+    for (bool quitting : {false, true}) {
+        h.core.load(fixture, game); ram()[20] = 232;
+        {
+            test::UnavailableDirectory unavailable(h.core.save_dir);
+            h.main(); h.choose(quitting ? "quit" : "stop");
+            h.choose("discard-save");
+            require(h.core.loaded && ram()[20] == 232 && !h.menu.quit, "opening discard confirmation lost progress");
+            h.choose("confirm-discard-save");
+            require(!h.core.loaded && h.menu.quit == quitting && h.settings.active_game.empty(),
+                    "confirmed discard did not finish the requested stop/quit");
+            h.menu.quit = false;
+        }
+        require(static_cast<unsigned char>(test::read(save)[20]) == 211, "discard overwrote the last successful save");
+    }
+    h.settings = previous; h.settings.write(); h.menu.apply_settings(); h.main();
+}
+
 static void disk_unregister_tests(MenuHarness& h, const fs::path& fixture, const fs::path& game) {
     h.core.load(fixture, game);
     auto extended = h.core.disk;
@@ -1128,6 +1196,7 @@ int main(int argc, char** argv) {
         disk_unregister_tests(h, fixture, game);
         core_notification_tests(h, fixture, game);
         game_global_tests(h, fixture, root);
+        save_failure_tests(h, fixture, root);
         directory_override_tests(h, root);
         h.main(); h.choose("settings"); h.choose("directories");
         auto replacement = root / "replacement"; fs::create_directories(replacement);

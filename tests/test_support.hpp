@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <string>
 #include <unistd.h>
+#include <utility>
 
 namespace test {
 namespace fs = std::filesystem;
@@ -64,4 +65,37 @@ inline void write(const fs::path& path, const std::string& contents) {
     output.write(contents.data(), contents.size());
     require(bool(output), "write fixture: " + path.string());
 }
+
+// An ordinary file at the directory's old path gives repeatable write failures
+// even when the test is run as root. Only use with private test directories.
+class UnavailableDirectory {
+    fs::path directory, backup;
+    bool blocked = false;
+public:
+    explicit UnavailableDirectory(fs::path path) : directory(std::move(path)), backup(directory.string() + ".available") {
+        require(!fs::exists(backup), "private directory backup already exists");
+        fs::rename(directory, backup);
+        try { write(directory, "unavailable"); blocked = true; }
+        catch (...) {
+            std::error_code error;
+            fs::remove(directory, error);
+            fs::rename(backup, directory);
+            throw;
+        }
+    }
+    void restore() {
+        if (!blocked) return;
+        fs::remove(directory);
+        fs::rename(backup, directory);
+        blocked = false;
+    }
+    ~UnavailableDirectory() {
+        if (!blocked) return;
+        std::error_code error;
+        fs::remove(directory, error);
+        fs::rename(backup, directory, error);
+    }
+    UnavailableDirectory(const UnavailableDirectory&) = delete;
+    UnavailableDirectory& operator=(const UnavailableDirectory&) = delete;
+};
 }

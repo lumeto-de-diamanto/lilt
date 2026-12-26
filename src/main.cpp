@@ -168,6 +168,10 @@ int main(int argc, char** argv) {
                     std::cerr << "Emulation: " << e.what() << '\n';
                     app.notify("Emulation stopped unexpectedly.", true); app.stop_game();
                 }
+                if (auto error = core.take_autosave_error(); !error.empty()) {
+                    std::cerr << "Autosave: " << error << '\n';
+                    app.notify("Autosave failed. Your game is still running; do not quit until saving succeeds.", true);
+                }
                 timings.push_back(core.core_ms);
                 if (timings.size() > 36000) timings.erase(timings.begin(), timings.begin() + 18000);
                 if (core.shutdown_requested) app.stop_game();
@@ -296,10 +300,14 @@ int main(int argc, char** argv) {
             auto text = report.dump(2) + "\n"; atomic_write(fs::absolute(args.report), text.data(), text.size());
             std::cout << text;
         }
-        core.unload();
-        settings.remember_browser(app.game_browser_path());
-        settings.write();
-        return 0;
+        // Bounded CLI runs cannot wait for interactive recovery. Report their
+        // failure, but still attempt settings persistence independently.
+        int status = 0;
+        try { core.unload(); }
+        catch (const std::exception& e) { std::cerr << "Save: " << e.what() << '\n'; status = 1; }
+        try { settings.remember_browser(app.game_browser_path()); settings.write(); }
+        catch (const std::exception& e) { std::cerr << "Settings: " << e.what() << '\n'; status = 1; }
+        return status;
     } catch (const std::exception& e) {
         std::cerr << "Lilt: " << e.what() << '\n';
         return 1;

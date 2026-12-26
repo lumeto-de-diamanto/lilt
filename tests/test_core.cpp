@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -16,6 +18,7 @@ static retro_audio_sample_t audio_sample;
 static bool single_audio = false, mixed_audio = false;
 static bool settling_timing = false;
 static double reported_fps = 56.4;
+static bool unavailable_saves = false;
 static retro_input_poll_t poll;
 static retro_input_state_t input;
 static std::array<unsigned char, 32> ram{};
@@ -126,6 +129,7 @@ void retro_init() {
     single_audio = mixed_audio = false;
     frame = 0; ram.fill(0); devices.fill(0); hardware = context_live = hardware_resize = false;
     settling_timing = false; reported_fps = 56.4;
+    unavailable_saves = false;
     hardware_size = "initial"; hardware_av = {{64, 48, 96, 80, 4.f / 3.f}, {56.4, 44100}};
     hardware_requested_av = hardware_av; hardware_render_width = 64; hardware_render_height = 48;
     disc_index = 0; disc_ejected = false;
@@ -141,6 +145,7 @@ void retro_get_system_av_info(retro_system_av_info* info) {
     *info = {{64, 48, 96, 80, 4.f / 3.f}, {reported_fps, 44100}};
 }
 bool retro_load_game(const retro_game_info* game) {
+    unavailable_saves = std::strstr(game->path, ".save-unavailable");
     settling_timing = std::strstr(game->path, ".timing-settle");
     single_audio = std::strstr(game->path, ".audio-single");
     mixed_audio = std::strstr(game->path, ".audio-mixed");
@@ -221,6 +226,13 @@ void* retro_get_memory_data(unsigned type) { return type == RETRO_MEMORY_SAVE_RA
 size_t retro_get_memory_size(unsigned type) { return type == RETRO_MEMORY_SAVE_RAM ? ram.size() : 0; }
 void retro_run() {
     poll();
+    if (unavailable_saves && frame == 0) {
+        const char* directory = nullptr;
+        if (environment(RETRO_ENVIRONMENT_GET_SAVE_DIRECTORY, &directory) && directory) {
+            std::filesystem::rename(directory, std::string(directory) + ".available");
+            std::ofstream(directory) << "unavailable";
+        }
+    }
     if (settling_timing && (frame == 0 || frame == 3)) {
         // Reproduce Dolphin's boot transient: a full AV update doubles the
         // clock, then only SET_GEOMETRY announces its settled refresh rate.

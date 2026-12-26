@@ -11,6 +11,7 @@
 #include <stdexcept>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <utility>
 
 struct retro_vfs_file_handle { FILE* file; std::string path; };
 struct retro_vfs_dir_handle { DIR* directory; std::string path, name; bool hidden, is_dir = false; };
@@ -124,7 +125,13 @@ Core::Core(Settings& s, Video& v, Input& i) : settings(s), video(v), input(i) {
 }
 
 Core::~Core() {
-    try { unload(); } catch (const std::exception& e) { std::cerr << "Shutdown: " << e.what() << '\n'; }
+    try { unload(); }
+    catch (const std::exception& e) {
+        // Interactive stop/quit never destroys Core on a failed save. At forced
+        // process teardown, however, its worker threads must still be stopped.
+        std::cerr << "Shutdown could not save progress: " << e.what() << '\n';
+        try { unload(true); } catch (const std::exception& cleanup) { std::cerr << "Shutdown: " << cleanup.what() << '\n'; }
+    }
     current = nullptr;
 }
 
@@ -241,7 +248,11 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
     } catch (...) { unload(); throw; }
 }
 
-void Core::unload() {
+void Core::unload(bool discard_save) {
+    // Do not change input, audio, callbacks, profiles or core lifetime until the
+    // current SRAM/RTC has been persisted. A failed stop/switch can be retried.
+    if (loaded && saves_valid && !discard_save) save_memory();
+    autosave_error.clear(); pending_autosave_error.clear();
     geometry_timing_dirty = false;
     {
         std::lock_guard lock(notification_mutex);
@@ -256,11 +267,8 @@ void Core::unload() {
         set_notification_level(settings.value("core_notifications").get<std::string>());
         return;
     }
-    std::string save_error;
     input.release_keys();
     video.begin_core();
-    if (loaded && saves_valid)
-        try { save_memory(); } catch (const std::exception& e) { save_error = e.what(); }
     // Destroy graphics while emulated system objects still exist. SwanStation's
     // callback can switch renderers and must not run after retro_unload_game.
     if (video.hardware && video.framebuffer && video.hw.context_destroy) video.hw.context_destroy();
@@ -281,7 +289,6 @@ void Core::unload() {
     info = {}; av = {}; input.pc98 = false;
     controllers_dirty = false;
     input.ds_touch = {};
-    if (!save_error.empty()) throw std::runtime_error(save_error);
 }
 
 void Core::reset() {
@@ -354,8 +361,18 @@ void Core::run() {
     core_ms = double(SDL_GetTicksNS() - start) / 1e6;
     ++frames;
     if (!callback_error.empty()) throw std::runtime_error(callback_error);
-    if (frames % 1800 == 0) save_memory();
+    if (frames % 1800 == 0) {
+        try { save_memory(); }
+        catch (const std::exception& e) {
+            // A storage outage is not an emulation failure. Retry at the next
+            // interval, notifying once per outage rather than every attempt.
+            if (autosave_error.empty()) pending_autosave_error = e.what();
+            autosave_error = e.what();
+        }
+    }
 }
+
+std::string Core::take_autosave_error() { return std::exchange(pending_autosave_error, {}); }
 
 void Core::configure_controllers() {
     if (!loaded) return;
@@ -475,6 +492,7 @@ void Core::save_memory(bool restore) {
                 std::memset(static_cast<char*>(data) + stored_size, 0xff, size - stored_size);
         } else atomic_write(file, data, size);
     }
+    if (!restore) { autosave_error.clear(); pending_autosave_error.clear(); }
 }
 
 void Core::register_options(std::vector<Option> definitions, std::vector<OptionCategory> groups) {

@@ -17,6 +17,7 @@ public:
     void events();
     void pause(bool);
     void stop_game();
+    void request_quit();
     void draw();
     void draw_notifications();
     void update_fonts();
@@ -27,7 +28,8 @@ public:
 
 private:
     enum class Page { Main, Browser, Cores, Controllers, Settings, Display, Directories,
-                      Console, Options, PerGame, InputMapping, KeyboardMapping, ControllerSettings };
+                      Console, Options, PerGame, InputMapping, KeyboardMapping, ControllerSettings,
+                      SaveFailure, DiscardSave };
     struct Location {
         Page page = Page::Main;
         bool per_game = false;
@@ -77,6 +79,7 @@ private:
     fs::path last_game_browser, pending_game;
     std::string title, trail, ticker_key, applied_display;
     bool applied_fullscreen = false;
+    bool save_failure_quit = false;
     double ticker_since = 0, held_since = 0, held_next = 0;
     Snowfield snow;
     int held_direction = 0;
@@ -102,6 +105,7 @@ private:
     void browse(const fs::path&);
     void choose_directory(const std::string&);
     void launch(const fs::path&);
+    void finish_game(bool quitting, bool discard_save = false);
     void report_error(const std::string&, const std::exception&);
     void enqueue_notification(Notification notification);
     void check_batteries();

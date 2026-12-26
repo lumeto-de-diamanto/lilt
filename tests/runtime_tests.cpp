@@ -616,6 +616,87 @@ static void binding_runtime_test(Settings& settings, Video& video, Input& input,
     settings.core_bindings = old_core; settings.keyboard_bindings = old_keys; settings.profiles = old_profiles;
 }
 
+static void save_failure_test(Settings& settings, Video& video, Input& input, const fs::path& fixture) {
+    auto game = settings.root / "save-retry.8888", other = settings.root / "save-switch.8888";
+    test::write(game, "fixture"); test::write(other, "fixture");
+    Core core(settings, video, input);
+    core.load(fixture, game);
+    auto ram = [&] { return static_cast<unsigned char*>(core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM)); };
+    ram()[20] = 17; core.save_memory();
+    ram()[20] = 173;
+    auto save = fs::path(core.save_dir) / "save-retry.srm";
+    test::UnavailableDirectory unavailable(core.save_dir);
+    bool failed = false;
+    try { core.unload(); } catch (const std::exception&) { failed = true; }
+    check(failed && core.loaded && ram()[20] == 173 &&
+          settings.active_game == Settings::game_identity(game),
+          "failed final save destroyed the game or unsaved SRAM");
+    failed = false;
+    try { core.load(fixture, other); } catch (const std::exception&) { failed = true; }
+    check(failed && core.loaded && core.game == fs::absolute(game) && ram()[20] == 173,
+          "failed save during game switch replaced the running game");
+    core.audio.pause(true); // No physical output or wall-clock waits.
+    for (unsigned n = 0; n < 1800; ++n) core.run();
+    check(!core.take_autosave_error().empty(), "autosave failure was not reported");
+    for (unsigned n = 0; n < 1800; ++n) core.run();
+    check(core.loaded && ram()[20] == 173 && core.frames == 3600 &&
+          core.take_autosave_error().empty(),
+          "autosave failure interrupted emulation or lost SRAM");
+    unavailable.restore();
+    for (unsigned n = 0; n < 1800; ++n) core.run();
+    check(static_cast<unsigned char>(test::read(save)[20]) == 173 && core.take_autosave_error().empty(),
+          "autosave did not recover after storage returned");
+    {
+        test::UnavailableDirectory failed_again(core.save_dir);
+        for (unsigned n = 0; n < 1800; ++n) core.run();
+        check(!core.take_autosave_error().empty(), "a new storage outage did not rearm the warning");
+    }
+    core.save_memory();
+    check(static_cast<unsigned char>(test::read(save)[20]) == 173, "manual save retry did not persist retained SRAM");
+    core.unload();
+    core.load(fixture, game);
+    check(ram()[20] == 173, "successful final-save retry did not survive reload");
+    // A later RTC write may fail after SRAM succeeded. The still-loaded core
+    // must retain both memories so the complete save can be retried.
+    static std::array<unsigned char, 16> rtc;
+    rtc.fill(91);
+    static decltype(core.retro_get_memory_data) memory_data;
+    static decltype(core.retro_get_memory_size) memory_size;
+    memory_data = core.retro_get_memory_data; memory_size = core.retro_get_memory_size;
+    core.retro_get_memory_data = [](unsigned type) -> void* {
+        return type == RETRO_MEMORY_RTC ? rtc.data() : memory_data(type);
+    };
+    core.retro_get_memory_size = [](unsigned type) -> size_t {
+        return type == RETRO_MEMORY_RTC ? rtc.size() : memory_size(type);
+    };
+    auto rtc_file = fs::path(core.save_dir) / "save-retry.rtc";
+    fs::create_directory(rtc_file);
+    ram()[20] = 211;
+    failed = false;
+    try { core.unload(); } catch (...) { failed = true; }
+    check(failed && core.loaded && ram()[20] == 211 && rtc.front() == 91,
+          "failed RTC save discarded the game after saving SRAM");
+    fs::remove(rtc_file);
+    core.unload();
+    check(test::read(rtc_file) == std::string(rtc.size(), char(91)) &&
+          static_cast<unsigned char>(test::read(save)[20]) == 211, "RTC/SRAM retry did not persist both memories");
+    auto hardware_game = settings.root / "save-hardware.hw";
+    test::write(hardware_game, "fixture");
+    core.load(fixture, hardware_game); core.run();
+    ram()[20] = 99;
+    {
+        test::UnavailableDirectory unavailable(core.save_dir);
+        failed = false;
+        try { core.unload(); } catch (...) { failed = true; }
+        auto frames = core.video_frames;
+        core.run();
+        check(failed && core.loaded && core.video_frames > frames && ram()[20] == 99 &&
+              core.callback_error.empty() && SDL_GL_GetCurrentContext() == video.frontend,
+              "failed save broke the retained hardware core's next frame");
+    }
+    core.unload();
+}
+
 int main(int argc, char** argv) {
     try {
         test::Environment environment;
@@ -656,6 +737,7 @@ int main(int argc, char** argv) {
         geometry_callback_test(settings, video, input, argv[1]);
         for (bool cached : {true, false}) hardware_resize_test(settings, video, input, argv[1], cached);
         reset_test(settings, video, input, argv[1]);
+        save_failure_test(settings, video, input, argv[1]);
         std::cout << "PASS: native pixels, geometry/rotation/DPI, hardware resizing/lifecycle, fitted FPS overlay, startup lightbar resync, core startup/reload/reset, cursor and PS1 analog input\n";
         return 0;
     } catch (const std::exception& e) {
