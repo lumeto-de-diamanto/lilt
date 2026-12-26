@@ -636,6 +636,103 @@ static void core_notification_tests(MenuHarness& h, const fs::path& fixture, con
                 "empty message damaged subsequent logging");
     }
 
+    // Live core status (such as a layout OSD) is a changing value, not a new
+    // notification every frame. Use synthetic text rather than core wording.
+    {
+        retro_message_ext status{"synthetic status A", 60, 4, RETRO_LOG_INFO,
+                                RETRO_MESSAGE_TARGET_ALL, RETRO_MESSAGE_TYPE_STATUS, -1};
+        auto submit = [&] {
+            require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &status), "submit core status");
+        };
+        {
+            CaptureLog log(h.settings.root);
+            for (unsigned n = 0; n < 200; ++n) submit();
+            require(!log.text().empty(), "coalescing core status suppressed its log target");
+        }
+        h.frame(); current = messages();
+        require(current.size() == 1, "identical status burst created multiple notifications");
+        fits(current[0]);
+        advance(200);
+        require(messages().size() == 1, "short core status disappeared before it could be read");
+        {
+            CaptureLog log(h.settings.root);
+            for (unsigned n = 0; n < 100; ++n) {
+                submit(); advance(50);
+                require(messages().size() <= 1, "unchanged status updates stacked notifications");
+            }
+            require(!log.text().empty(), "suppressed status updates stopped being logged");
+        }
+        require(messages().empty(), "unchanged status updates kept a notification visible indefinitely");
+
+        status.msg = "synthetic status B"; submit(); h.frame();
+        require(messages().size() == 1, "changed status was suppressed");
+        status.msg = "synthetic status A"; submit(); h.frame();
+        require(messages().size() == 1, "returning to a previous status stacked notifications");
+        // The new value needs its own lifetime even though the preceding one
+        // was nearly expired; identical refreshes must not extend that lifetime.
+        advance(1500);
+        status.msg = "synthetic status C"; submit(); h.frame();
+        advance(700); require(messages().size() == 1, "status change inherited the old expiration");
+        {
+            CaptureLog log(h.settings.root);
+            for (unsigned n = 0; n < 100; ++n) { submit(); advance(50); }
+        }
+        require(messages().empty(), "changed status became a permanent notification");
+
+        // A stopped stream may announce its value again. Toggling OSD back on
+        // also permits a fresh status, without replaying the disabled backlog.
+        advance(3000); submit(); h.frame();
+        require(messages().size() == 1, "status did not rearm after a quiet interval");
+        h.settings.core_notifications = false; h.frame();
+        submit(); h.frame();
+        require(messages().empty(), "disabled status updates created a notification");
+        h.settings.core_notifications = true; h.frame();
+        require(messages().empty(), "enabling OSD replayed a disabled status");
+        submit(); h.frame();
+        require(messages().size() == 1, "enabling OSD did not permit a fresh status");
+        {
+            CaptureLog log(h.settings.root);
+            for (unsigned n = 0; n < 100; ++n) { submit(); advance(50); }
+        }
+        require(messages().empty(), "re-enabled status did not expire");
+
+        // Reset/reload must not suppress the new session's initial status.
+        h.core.reset(); submit(); h.frame();
+        require(messages().size() == 1, "reset suppressed the core's initial status");
+        {
+            CaptureLog log(h.settings.root);
+            for (unsigned n = 0; n < 100; ++n) { submit(); advance(50); }
+        }
+        require(messages().empty(), "reset status did not expire");
+        h.core.unload(); h.core.load(fixture, game); submit(); h.frame();
+        require(messages().size() == 1, "reloading suppressed the core's initial status");
+
+        // Escalation and frontend alerts remain independent of status filtering.
+        status.level = RETRO_LOG_WARN;
+        {
+            CaptureLog log(h.settings.root);
+            submit();
+            require(!log.text().empty(), "status warning was not logged");
+        }
+        h.menu.notify(status.msg, true); h.frame(); current = messages();
+        require(std::any_of(current.begin(), current.end(), [](const auto& n) {
+                    return n["error"].template get<bool>() && n["level"] == RETRO_LOG_WARN;
+                }), "unchanged text hid an escalated core warning");
+        auto state = h.state();
+        require(std::any_of(state["notification_details"].begin(), state["notification_details"].end(), [](const auto& n) {
+                    return n["source"] == "frontend" && n["error"].template get<bool>();
+                }), "core status filtering hid a frontend alert");
+        auto before = current.size();
+        auto ordinary = status; ordinary.type = RETRO_MESSAGE_TYPE_NOTIFICATION; ordinary.level = RETRO_LOG_INFO;
+        {
+            CaptureLog log(h.settings.root);
+            require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &ordinary), "submit ordinary core notice");
+        }
+        h.frame();
+        require(messages().size() == before + 1, "status filtering suppressed an ordinary notification");
+        advance(60000);
+    }
+
     // A global preference suppresses only core OSD messages, not frontend alerts
     // or the core's log output. Disabled messages must not replay when enabled.
     h.main(); h.choose("settings");

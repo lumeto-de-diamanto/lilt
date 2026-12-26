@@ -243,6 +243,10 @@ void Core::load(const fs::path& core_file, const fs::path& content_path) {
 }
 
 void Core::unload() {
+    {
+        std::lock_guard lock(notification_mutex);
+        last_status_notification.reset();
+    }
     input.set_motion_enabled(false);
     input.stop_rumble();
     input.binding_settings = nullptr; input.binding_core.clear();
@@ -275,6 +279,10 @@ void Core::unload() {
 
 void Core::reset() {
     if (!loaded) return;
+    {
+        std::lock_guard lock(notification_mutex);
+        last_status_notification.reset();
+    }
     bool muted = audio.muted;
     audio.pause(true); // Discard pre-reset audio, including samples from reset callbacks.
     input.release_keys();
@@ -545,6 +553,7 @@ void Core::log(retro_log_level level, const char* format, ...) {
 
 void Core::set_notifications_enabled(bool enabled) {
     std::lock_guard lock(notification_mutex);
+    if (notifications_enabled != enabled) last_status_notification.reset();
     notifications_enabled = enabled;
     if (!enabled) pending_notifications.clear();
 }
@@ -555,6 +564,23 @@ void Core::post_notification(CoreNotification notification) {
     // hand it to the UI without calling any UI code from a core callback.
     std::lock_guard lock(notification_mutex);
     if (!notifications_enabled) return;
+    if (notification.status_update()) {
+        // Some cores refresh a live OSD every frame. Show a value when it
+        // changes, not on every refresh, and rearm after a pause in the stream.
+        // Warnings/errors and ordinary notifications keep their normal routing.
+        auto time = SDL_GetTicksNS();
+        bool repeated = last_status_notification &&
+            time - last_status_ns <= 2 * SDL_NS_PER_SECOND &&
+            last_status_notification->text == notification.text &&
+            last_status_notification->priority == notification.priority &&
+            last_status_notification->level == notification.level;
+        last_status_notification = notification;
+        last_status_ns = time;
+        if (repeated) return;
+        // A live status has one slot; intermediate updates between UI frames
+        // must not fill the queue or displace important notifications.
+        std::erase_if(pending_notifications, [](const auto& n) { return n.status_update(); });
+    }
     if (pending_notifications.size() >= 128) {
         auto lowest = std::min_element(pending_notifications.begin(), pending_notifications.end(),
             [](const auto& a, const auto& b) { return a.priority < b.priority; });
@@ -826,8 +852,7 @@ bool Core::environment(unsigned cmd, void* data) {
             if (message->target == RETRO_MESSAGE_TARGET_ALL || message->target == RETRO_MESSAGE_TARGET_LOG)
                 log(message->level, "Core message: %s\n", message->msg);
             if (message->target == RETRO_MESSAGE_TARGET_ALL || message->target == RETRO_MESSAGE_TARGET_OSD)
-                // Type/progress are hints: use ordinary notifications for all types.
-                post_notification({message->msg, message->duration, message->priority, message->level});
+                post_notification({message->msg, message->duration, message->priority, message->level, false, message->type});
             return true;
         }
         case RETRO_ENVIRONMENT_SET_DISK_CONTROL_INTERFACE: {

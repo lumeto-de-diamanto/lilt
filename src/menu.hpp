@@ -55,6 +55,7 @@ private:
         double expires;
         int player = -1;
         bool from_core = false;
+        bool status_update = false;
         unsigned priority = 0;
         retro_log_level level = RETRO_LOG_INFO;
         ImVec4 bounds{}, text_bounds{};

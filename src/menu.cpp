@@ -83,6 +83,8 @@ void Menu::notify(const std::string& text, bool error, int player) {
 }
 
 void Menu::enqueue_notification(Notification notification) {
+    if (notification.from_core && notification.status_update)
+        std::erase_if(notifications, [](const auto& n) { return n.from_core && n.status_update; });
     if (notifications.size() >= 128) {
         auto lowest = std::min_element(notifications.begin(), notifications.end(),
             [](const auto& a, const auto& b) { return a.priority < b.priority; });
@@ -1259,8 +1261,12 @@ void Menu::draw_notifications() {
     for (auto& message : core.take_notifications()) {
         double fps = std::isfinite(core.av.timing.fps) && core.av.timing.fps > 0 ? core.av.timing.fps : 60;
         double duration = message.frame_duration ? message.duration / fps : message.duration / 1000.0;
+        // Live OSDs often request only a few milliseconds because they expect
+        // continuous refresh. Changed values need a readable transient lifetime.
+        if (message.status_update()) duration = std::max(duration, 2.0);
         Notification notification{std::move(message.text), message.level >= RETRO_LOG_WARN, time + duration};
         notification.from_core = true;
+        notification.status_update = message.status_update();
         notification.priority = message.priority;
         notification.level = message.level;
         enqueue_notification(std::move(notification));

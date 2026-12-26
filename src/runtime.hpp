@@ -10,6 +10,7 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <set>
 
 struct Video {
@@ -127,6 +128,8 @@ struct CoreNotification {
     unsigned duration = 0, priority = 0;
     retro_log_level level = RETRO_LOG_INFO;
     bool frame_duration = false;
+    retro_message_type type = RETRO_MESSAGE_TYPE_NOTIFICATION;
+    bool status_update() const { return type == RETRO_MESSAGE_TYPE_STATUS && level < RETRO_LOG_WARN; }
 };
 
 struct Core {
@@ -150,6 +153,8 @@ struct Core {
     std::mutex notification_mutex;
     bool notifications_enabled = true; // Protected by notification_mutex, including worker-thread submissions.
     std::deque<CoreNotification> pending_notifications;
+    std::optional<CoreNotification> last_status_notification;
+    Uint64 last_status_ns = 0; // Protected by notification_mutex.
     std::vector<char> content;
     std::vector<Option> options;
     std::vector<OptionCategory> categories;
