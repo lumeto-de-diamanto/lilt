@@ -190,6 +190,23 @@ static void mixed_video_tests(const Frontend& app) {
     }
 }
 
+static void global_option_tests(const Frontend& app) {
+    auto game = app.root / "preferences.options.8888";
+    auto data = app.root / "global-option-data", shot = app.root / "global-option.ppm";
+    test::write(game, "fixture");
+    for (const char* preference : {"green", "unavailable"}) {
+        test::write(data / "settings.json", Json{{"fullscreen", false},
+            {"options", {{"fixture_color", preference}}}}.dump());
+        for (unsigned launch = 0; launch < 2; ++launch) {
+            app.run({"--core", app.fixture.string(), "--game", game.string(), "--data-dir", data.string(),
+                     "--frames", "3", "--hidden", "--screenshot", shot.string()});
+            color(Image(shot), std::string_view(preference) == "green");
+            require(Json::parse(test::read(data / "settings.json"))["options"]["fixture_color"] == preference,
+                    "temporary or unsupported option choices overwrote a saved global preference on launch/shutdown");
+        }
+    }
+}
+
 static void software_tests(const Frontend& app) {
     for (const char* extension : {"8888", "565", "1555"}) {
         auto game = app.root / (std::string("color.") + extension);
@@ -494,6 +511,7 @@ int main(int argc, char** argv) {
         test::Environment environment;
         Frontend app{fs::absolute(argv[1]), fs::absolute(argv[2]), environment.root};
         software_tests(app);
+        global_option_tests(app);
         settling_clock_tests(app);
         save_failure_tests(app);
         hardware_test(app);

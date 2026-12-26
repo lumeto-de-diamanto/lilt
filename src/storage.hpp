@@ -36,6 +36,7 @@ struct Settings {
     std::array<int, 2> ds_gyro_sensitivity{100, 100};
     std::string nes_multitap = "auto";
     std::array<bool, 2> ps1_analog{false, false};
+    // Saved global choices may be absent from a core's current option list.
     std::map<std::string, std::string> options;
     std::map<std::string, std::string> preferred_cores;
     Json profiles = Json::object();

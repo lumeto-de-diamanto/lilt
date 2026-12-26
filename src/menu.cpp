@@ -302,10 +302,15 @@ void Menu::add_option(const Option& option, bool per_game) {
         size_t index = size_t(it - option.values.begin());
         return index < option.labels.size() ? option.labels[index] : value;
     };
-    if (per_game) row.choices.push_back({"Default (" + friendly(settings.options.at(option.key)) + ")", {}, true});
+    auto general = core.resolved_option(option, false);
+    auto saved = settings.options.find(option.key);
+    if (saved != settings.options.end() && saved->second != general)
+        row.description += " The saved global choice is currently unavailable. Its fallback is " +
+            friendly(general) + "; your saved choice is kept for when it becomes available again.";
+    if (per_game) row.choices.push_back({"Default (" + friendly(general) + ")", {}, true});
     for (const auto& value : option.values) row.choices.push_back({friendly(value), value});
     bool temporary = settings.launch_overridden(option.key, true);
-    auto value = per_game || temporary ? core.active_options.at(option.key) : settings.options.at(option.key);
+    auto value = per_game || temporary ? core.active_options.at(option.key) : general;
     bool inherited = per_game && !settings.overridden(option.key, true) && !temporary;
     for (size_t n = 0; n < row.choices.size(); ++n)
         if ((inherited && row.choices[n].inherit) ||

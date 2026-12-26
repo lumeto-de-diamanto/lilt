@@ -1111,6 +1111,44 @@ static void dynamic_option_tests(MenuHarness& h, const fs::path& fixture, const 
     define();
     h.system(); h.choose("category:dynamic_before"); h.choose("menu_dynamic"); h.choice("two");
 
+    definitions[0].values[1] = {"three", nullptr};
+    definitions[0].default_value = "three"; // Fallback is deliberately not the first choice.
+    define();
+    h.system(); h.choose("category:dynamic_before"); h.choose("menu_dynamic");
+    require(selected() == "three" && h.settings.options.at("menu_dynamic") == "two",
+            "global menu did not show the valid fallback while preserving the saved preference");
+    h.key(SDL_SCANCODE_LEFT);
+    h.display();
+    bool old_fps = h.settings.fps;
+    h.choose("fps"); h.choice(!old_fps); // An unrelated menu edit also writes all settings.
+    require(Settings(h.settings.root).options.at("menu_dynamic") == "two" &&
+            h.core.active_options.at("menu_dynamic") == "three",
+            "unrelated settings write committed a runtime fallback or exposed an invalid value");
+    h.choose("fps"); h.choice(old_fps);
+    h.system(true); h.choose("category:dynamic_before"); h.choose("menu_dynamic");
+    require(h.state()["dropdown_inherited"][h.state()["dropdown_selection"].get<size_t>()],
+            "unavailable global preference broke per-game inheritance");
+    h.choice("one");
+    require(h.core.active_options.at("menu_dynamic") == "one" && h.settings.options.at("menu_dynamic") == "two",
+            "valid per-game override did not supersede the global fallback");
+    h.choose("menu_dynamic"); h.choice(nullptr);
+    require(h.core.active_options.at("menu_dynamic") == "three",
+            "Default did not restore a valid fallback for an unavailable global choice");
+    auto config = h.settings.config;
+    h.settings.config = h.settings.root / "blocked-pending-option"; fs::create_directory(h.settings.config);
+    h.system(); h.choose("category:dynamic_before"); h.choose("menu_dynamic"); h.choice("one");
+    h.settings.config = config;
+    require(h.settings.options.at("menu_dynamic") == "two" &&
+            h.core.active_options.at("menu_dynamic") == "three",
+            "failed option write did not roll back to the preserved preference and runtime fallback");
+    definitions[0].values[1] = {"two", "label B"};
+    definitions[0].default_value = "one";
+    define();
+    h.system(); h.choose("category:dynamic_before"); h.choose("menu_dynamic");
+    require(selected() == "two" && h.core.active_options.at("menu_dynamic") == "two",
+            "returning global choice did not restore the menu and running value");
+    h.key(SDL_SCANCODE_LEFT);
+
     categories[0].key = definitions[0].category_key = "dynamic_after";
     definitions[0].values[0] = {"three", nullptr};
     definitions[0].values[1] = {"two", nullptr};

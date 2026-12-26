@@ -206,6 +206,9 @@ struct Core {
     std::string take_autosave_error();
     void change_option(const std::string& key, const std::string& value, bool per_game = false, bool temporary = false);
     void refresh_options();
+    // Validate without changing saved preferences. false resolves only global;
+    // true also applies the current game/launch selection.
+    std::string resolved_option(const Option& option, bool per_game = true) const;
     void poll_pointer();
     std::string input_label(unsigned input) const;
     void register_options(std::vector<Option> definitions, std::vector<OptionCategory> groups = {});

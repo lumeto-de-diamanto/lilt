@@ -505,14 +505,10 @@ void Core::register_options(std::vector<Option> definitions, std::vector<OptionC
     auto defaults = settings.options;
     std::map<std::string, std::string> values;
     for (const auto& option : definitions) {
-        auto valid = [&](const auto& value) {
-            return std::find(option.values.begin(), option.values.end(), value) != option.values.end();
-        };
-        auto& general = defaults[option.key];
-        if (!valid(general)) general = option.default_value;
-        auto effective = settings.option_value(option.key);
-        if (!valid(effective)) effective = general;
-        values[option.key] = std::move(effective);
+        // Initialize new keys, but do not erase a saved choice merely because
+        // this core version or a temporary registration cannot currently use it.
+        defaults.try_emplace(option.key, option.default_value);
+        values[option.key] = resolved_option(option);
     }
     auto multitap = [](const auto& values) {
         auto found = values.find("swanstation_ControllerPorts_MultitapMode");
@@ -527,6 +523,17 @@ void Core::register_options(std::vector<Option> definitions, std::vector<OptionC
     active_options.swap(values);
 }
 
+std::string Core::resolved_option(const Option& option, bool per_game) const {
+    auto valid = [&](const auto& value) {
+        return std::find(option.values.begin(), option.values.end(), value) != option.values.end();
+    };
+    auto saved = settings.options.find(option.key);
+    auto general = saved != settings.options.end() && valid(saved->second) ? saved->second : option.default_value;
+    if (!per_game) return general;
+    auto requested = settings.option_value(option.key);
+    return valid(requested) ? requested : general;
+}
+
 void Core::change_option(const std::string& key, const std::string& value, bool per_game, bool temporary) {
     auto option = std::find_if(options.begin(), options.end(), [&](const auto& o) { return o.key == key; });
     if (option != options.end() && std::find(option->values.begin(), option->values.end(), value) == option->values.end())
@@ -539,9 +546,7 @@ void Core::change_option(const std::string& key, const std::string& value, bool 
 void Core::refresh_options() {
     bool changed = false, topology_changed = false;
     for (const auto& option : options) {
-        auto value = settings.option_value(option.key);
-        if (std::find(option.values.begin(), option.values.end(), value) == option.values.end())
-            value = settings.options.at(option.key);
+        auto value = resolved_option(option);
         if (active_options[option.key] != value) {
             active_options[option.key] = value;
             changed = true;

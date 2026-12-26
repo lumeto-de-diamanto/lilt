@@ -197,7 +197,14 @@ int main(int argc, char** argv) {
         check(Core::environment_cb(RETRO_ENVIRONMENT_SET_VARIABLES, revised), "replace controller options");
         route(2);
         check(device(2) == RETRO_DEVICE_NONE && device(7) == RETRO_DEVICE_NONE,
-              "dynamic option fallback left extra controllers connected");
+               "dynamic option fallback left extra controllers connected");
+        settings.write();
+        check(Settings(temporary.path).options.at(mode) == "BothPorts",
+              "temporary controller choices overwrote the saved global adapter");
+        revised[0].value = "arbitrary heading; Disabled|Port1Only|Port2Only|BothPorts";
+        check(Core::environment_cb(RETRO_ENVIRONMENT_SET_VARIABLES, revised), "restore controller choices");
+        route(8);
+        check(device(7) != RETRO_DEVICE_NONE, "restored global adapter did not restore player routing");
         core.unload(); settings.ps1_analog = {false, false};
         load("bsnes_hd_beta_libretro.so", "snes.sfc"); route(2);
         nav.system(); nav.choose("multitap"); nav.choice(true); core.run(); route(5);

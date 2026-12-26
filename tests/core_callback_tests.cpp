@@ -696,11 +696,50 @@ static void option_reregistration_tests(Core& core, const fs::path& fixture, con
         define(version, key, {"three", "one"}, "three");
         check(value(key) == "three" && updated() && !updated(),
               "removed choice did not fall back and notify the core");
+        core.settings.write();
+        Settings retained(core.settings.root);
+        check(retained.options.at(key) == "two" && core.settings.options.at(key) == "two",
+              "temporary option list permanently replaced the saved global preference");
+        core.refresh_options();
+        check(value(key) == "three", "refresh exposed an unavailable saved global value");
+        define(version, key, {"one", "two", "three"}, "one");
+        check(value(key) == "two" && updated() && !updated(),
+              "restored choice did not automatically restore the saved global preference");
+        define(version, key, {"three", "one"}, "three");
+        check(value(key) == "three" && updated(), "removed global choice did not fall back again");
+        core.settings.set_option(key, "four", true);
+        core.refresh_options();
+        check(value(key) == "three", "unavailable profile/global values escaped the core's current choices");
+        core.settings.launch_options[key] = "one";
+        core.refresh_options();
+        check(value(key) == "one" && core.settings.options.at(key) == "two",
+              "launch override did not supersede a retained unavailable global preference");
+        core.settings.launch_options.erase(key);
+        core.settings.write();
+        Settings layered(core.settings.root); layered.activate_game(game);
+        check(layered.options.at(key) == "two" && layered.option_value(key) == "four",
+              "runtime fallback overwrote a saved global or per-game preference");
+        core.settings.inherit(key, true);
+        define(version, key, {"four", "three", "one"}, "four");
+        check(value(key) == "four" && core.settings.options.at(key) == "two",
+              "runtime fallback did not follow a changed core default");
+        core.settings.write(); core.unload(); core.load(fixture, game);
+        define(version, key, {"one", "two", "three"}, "one");
+        check(value(key) == "two", "core reload forgot the retained global choice");
+        define(version, key, {"three", "one"}, "three");
+        updated();
         auto before = core.settings.options;
         retro_variable invalid{key.c_str(), "two"};
         check(!Core::environment_cb(RETRO_ENVIRONMENT_SET_VARIABLE, &invalid) &&
               value(key) == "three" && core.settings.options == before && core.callback_error.empty(),
               "setting a removed choice damaged the active registration");
+        // Explicitly choosing the currently effective fallback must replace the
+        // old preference, even though the running value itself does not change.
+        core.change_option(key, "three"); core.settings.write();
+        define(version, key, {"one", "two", "three"}, "one");
+        check(value(key) == "three" && Settings(core.settings.root).options.at(key) == "three",
+              "an explicit edit did not replace the unavailable global preference");
+        define(version, key, {"three", "one"}, "three");
 
         core.settings.set_option(key, "one", true);
         define(version, key, {"three", "one"}, "three");
