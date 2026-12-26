@@ -137,6 +137,110 @@ static void geometry_rendering_test(Video& video) {
     glBindFramebuffer(GL_FRAMEBUFFER, 0); glDeleteFramebuffers(1, &fbo); glDeleteTextures(1, &target);
 }
 
+static void mixed_video_test(Settings& settings, Video& video, Input& input, const fs::path& fixture) {
+    auto previous_options = settings.options, previous_launch = settings.launch_options;
+    constexpr unsigned w = 320, h = 240;
+    auto& io = ImGui::GetIO();
+    auto old_size = io.DisplaySize, old_density = io.DisplayFramebufferScale;
+    io.DisplaySize = {w, h}; io.DisplayFramebufferScale = {1, 1};
+    GLuint target = 0, fbo = 0;
+    glGenTextures(1, &target); glBindTexture(GL_TEXTURE_2D, target);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+    glGenFramebuffers(1, &fbo); glBindFramebuffer(GL_FRAMEBUFFER, fbo);
+    glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, target, 0);
+    check(glCheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE, "mixed-video output target incomplete");
+    constexpr std::array<uint32_t, 4> software_colors{0x000000ff, 0x00ffffff, 0x0000ff00, 0x00ff0000};
+    constexpr std::array<uint32_t, 4> hardware_colors{0x0000ff00, 0x0000ff00, 0x00ff0000, 0x00ff0000};
+    auto verify = [&](const retro_game_geometry& geometry, bool software) {
+        for (bool smooth : {false, true}) for (unsigned rotation = 0; rotation < 4; ++rotation) {
+            video.rotation = rotation;
+            glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, w, h);
+            glDisable(GL_SCISSOR_TEST); glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+            video.draw(geometry, smooth);
+            auto layout = fit_video(w, h, geometry.aspect_ratio, geometry.base_width, geometry.base_height,
+                                    video.width, video.height, rotation, false);
+            for (unsigned corner = 0; corner < 4; ++corner) {
+                double x = corner == 0 || corner == 3 ? .25 : .75, y = corner < 2 ? .25 : .75;
+                std::array<unsigned char, 4> pixel{};
+                glReadPixels(int(layout.x + layout.width * x), int(h - 1 - layout.y - layout.height * y),
+                             1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+                auto color = (software ? software_colors : hardware_colors)[(rotation + corner) % 4];
+                check(pixel[0] == ((color >> 16) & 255) && pixel[1] == ((color >> 8) & 255) &&
+                      pixel[2] == (color & 255) && pixel[3] == 255,
+                      "mixed frame changed orientation, channels, alpha or last submitted image");
+            }
+        }
+        video.rotation = 0;
+        check(glGetError() == GL_NO_ERROR, "mixed rendering produced an OpenGL error");
+    };
+    Core core(settings, video, input);
+    for (bool cached : {false, true}) for (bool top_left : {false, true})
+      for (const char* format : {"8888", "565", "1555"}) {
+        auto game = settings.root / ("mixed.hw-resize" + std::string(cached ? "-cached" : "") +
+                                    ".mixed-video." + format + (top_left ? ".top-left" : ""));
+        test::write(game, "fixture"); core.load(fixture, game);
+        auto ram = static_cast<unsigned char*>(core.retro_get_memory_data(RETRO_MEMORY_SAVE_RAM));
+        core.change_option("fixture_hw_size", "initial");
+        core.change_option("fixture_video_output", "software"); core.run();
+        check(ram[11], "software-first frame damaged core-owned GL state");
+        verify(core.av.geometry, true);
+        core.change_option("fixture_video_output", "software-large"); core.run();
+        verify(core.av.geometry, true);
+        core.change_option("fixture_video_output", "hardware"); core.run();
+        verify(core.av.geometry, false);
+        core.change_option("fixture_video_output", "software-then-hardware"); core.run();
+        check(ram[11], "mid-frame software callback damaged subsequent hardware rendering");
+        verify(core.av.geometry, false);
+        core.change_option("fixture_video_output", "software"); core.run();
+        check(ram[11], "software video callback damaged the hardware core's GL bindings/unpack state");
+        verify(core.av.geometry, true);
+        core.change_option("fixture_video_output", "duplicate"); core.run();
+        check(video.width == 32 && video.height == 24, "duplicate callback replaced software frame dimensions");
+        verify(core.av.geometry, true);
+        // A hardware resource resize must not erase a retained software frame.
+        core.change_option("fixture_hw_size", "grow"); core.run();
+        check(ram[10] && ram[11], "hardware resize failed after a software frame");
+        verify(core.av.geometry, true);
+        core.change_option("fixture_video_output", "hardware"); core.run();
+        check(video.width == 160 && video.height == 120, "software frame reduced the next hardware frame's capacity");
+        verify(core.av.geometry, false);
+        core.change_option("fixture_video_output", "duplicate"); core.run();
+        verify(core.av.geometry, false);
+        core.change_option("fixture_video_output", "software-large"); core.run();
+        check(ram[11], "large software upload damaged core-owned GL state");
+        verify(core.av.geometry, true);
+        core.change_option("fixture_video_output", "duplicate");
+        core.change_option("fixture_hw_size", "invalid"); core.run();
+        check(!ram[10] && ram[11], "invalid hardware resize was accepted or damaged core-owned state");
+        verify(core.av.geometry, true);
+        core.change_option("fixture_hw_size", "shrink"); core.run();
+        verify(core.av.geometry, true);
+        bool rejected = false;
+        try { video.refresh(RETRO_HW_FRAME_BUFFER_VALID, 65, 41, 0); }
+        catch (const std::exception&) { rejected = true; }
+        check(rejected, "large software frame incorrectly enlarged the negotiated hardware capacity");
+        verify(core.av.geometry, true);
+        core.change_option("fixture_video_output", "hardware"); core.run();
+        check(video.width == 32 && video.height == 24, "hardware frame failed after independent software/hardware resizing");
+        verify(core.av.geometry, false);
+        if (cached) {
+            core.change_option("fixture_video_output", "software"); core.run();
+            verify(core.av.geometry, true);
+        }
+        core.unload();
+        // No last frame may survive stop/reload, regardless of its source.
+        glBindFramebuffer(GL_FRAMEBUFFER, fbo); glViewport(0, 0, w, h);
+        glClearColor(0, 0, 0, 1); glClear(GL_COLOR_BUFFER_BIT);
+        video.draw({64, 48, 96, 80, 4.f / 3}, false);
+        std::array<unsigned char, 4> pixel{};
+        glReadPixels(w / 2, h / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixel.data());
+        check(pixel[0] == 0 && pixel[1] == 0 && pixel[2] == 0, "stopped game retained a software/hardware frame");
+    }
+    io.DisplaySize = old_size; io.DisplayFramebufferScale = old_density;
+    glBindFramebuffer(GL_FRAMEBUFFER, 0); glDeleteFramebuffers(1, &fbo); glDeleteTextures(1, &target);
+    settings.options = std::move(previous_options); settings.launch_options = std::move(previous_launch);
+}
+
 static void geometry_callback_test(Settings& settings, Video& video, Input& input, const fs::path& fixture) {
     auto game = settings.root / "geometry.8888"; std::ofstream(game) << "fixture";
     Core core(settings, video, input);
@@ -735,6 +839,7 @@ int main(int argc, char** argv) {
         rumble_teardown_test(settings, video, input, argv[1]);
         binding_runtime_test(settings, video, input, argv[1]);
         geometry_callback_test(settings, video, input, argv[1]);
+        mixed_video_test(settings, video, input, argv[1]);
         for (bool cached : {true, false}) hardware_resize_test(settings, video, input, argv[1], cached);
         reset_test(settings, video, input, argv[1]);
         save_failure_test(settings, video, input, argv[1]);

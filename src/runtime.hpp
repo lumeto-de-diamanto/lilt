@@ -17,13 +17,17 @@ struct Video {
     SDL_Window* window = nullptr;
     SDL_GLContext frontend = nullptr, core = nullptr;
     retro_hw_render_callback hw{};
-    GLuint texture = 0, framebuffer = 0, depth = 0;
+    GLuint texture = 0; // Non-owning reference to the last submitted image.
+    GLuint software_texture = 0, hardware_texture = 0, framebuffer = 0, depth = 0;
     GLuint presentation_program = 0, presentation_vao = 0;
     std::array<GLint, 6> presentation_uniforms{};
-    unsigned texture_w = 0, texture_h = 0, width = 0, height = 0;
+    unsigned texture_w = 0, texture_h = 0, width = 0, height = 0; // Presented storage and active image.
+    // Owned capacities are independent of which source supplied the last frame.
+    unsigned software_w = 0, software_h = 0, framebuffer_w = 0, framebuffer_h = 0;
     retro_pixel_format format = RETRO_PIXEL_FORMAT_0RGB1555;
     unsigned rotation = 0;
     bool hardware = false;
+    bool hardware_frame = false;
     bool aspect_already_rotated = false;
     std::string renderer;
     explicit Video(Settings& settings, bool hidden = false);

@@ -161,6 +161,35 @@ static void save_failure_tests(const Frontend& app) {
             "bounded final-save failure skipped independent settings persistence");
 }
 
+static void mixed_video_tests(const Frontend& app) {
+    for (bool top_left : {false, true}) for (int frames : {2, 3, 4}) {
+        auto game = app.root / ("frames.hw.mixed-video.565" + std::string(top_left ? ".top-left" : ""));
+        auto report = app.root / "mixed-video.json", shot = app.root / "mixed-video.ppm";
+        test::write(game, "fixture");
+        app.run({"--core", app.fixture.string(), "--game", game.string(),
+                 "--data-dir", (app.root / "mixed-video-data").string(),
+                 "--option", "fixture_video_output=sequence", "--frames", std::to_string(frames),
+                 "--hidden", "--report", report.string(), "--screenshot", shot.string()});
+        auto stats = Json::parse(test::read(report));
+        bool software = frames != 4;
+        require(stats["hardware"].get<bool>() && stats["video_geometry"]["frame_width"] == (software ? 32 : 64) &&
+                stats["video_geometry"]["frame_height"] == (software ? 24 : 48),
+                "frontend lost the last mixed/duplicate frame dimensions");
+        Image image(shot);
+        auto rect = stats["video_geometry"]["presented_rect_px"];
+        constexpr std::array<uint32_t, 4> cpu{0x000000ff, 0x00ffffff, 0x0000ff00, 0x00ff0000};
+        constexpr std::array<uint32_t, 4> gpu{0x0000ff00, 0x0000ff00, 0x00ff0000, 0x00ff0000};
+        for (unsigned corner = 0; corner < 4; ++corner) {
+            double x = corner == 0 || corner == 3 ? .25 : .75, y = corner < 2 ? .25 : .75;
+            auto pixel = image.pixel(int(rect["x"].get<double>() + rect["width"].get<double>() * x),
+                                     int(rect["y"].get<double>() + rect["height"].get<double>() * y));
+            auto color = (software ? cpu : gpu)[corner];
+            require(pixel[0] == ((color >> 16) & 255) && pixel[1] == ((color >> 8) & 255) &&
+                    pixel[2] == (color & 255), "frontend mixed-frame screenshot is stale, inverted or corrupted");
+        }
+    }
+}
+
 static void software_tests(const Frontend& app) {
     for (const char* extension : {"8888", "565", "1555"}) {
         auto game = app.root / (std::string("color.") + extension);
@@ -468,6 +497,7 @@ int main(int argc, char** argv) {
         settling_clock_tests(app);
         save_failure_tests(app);
         hardware_test(app);
+        mixed_video_tests(app);
         cli_override_tests(app);
         overlay_and_startup_tests(app);
         notification_setting_tests(app);

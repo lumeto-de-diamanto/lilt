@@ -183,7 +183,7 @@ bool Video::resize_hardware(const retro_game_geometry& geometry) {
     unsigned w = std::max(geometry.max_width, geometry.base_width);
     unsigned h = std::max(geometry.max_height, geometry.base_height);
     if (!w || !h) return false;
-    if (framebuffer && w == texture_w && h == texture_h) return true;
+    if (framebuffer && w == framebuffer_w && h == framebuffer_h) return true;
     bool switched = SDL_GL_GetCurrentContext() != core;
     if (switched) begin_core();
     struct ContextGuard {
@@ -255,12 +255,17 @@ bool Video::resize_hardware(const retro_game_geometry& geometry) {
             glFramebufferRenderbuffer(GL_FRAMEBUFFER, hw.stencil ? GL_DEPTH_STENCIL_ATTACHMENT : GL_DEPTH_ATTACHMENT,
                 GL_RENDERBUFFER, next.depth);
     } else std::swap(framebuffer, next.framebuffer);
-    if (texture && GLuint(bindings.texture) == texture) bindings.texture = GLint(next.texture);
+    if (hardware_texture && GLuint(bindings.texture) == hardware_texture) bindings.texture = GLint(next.texture);
     if (depth && GLuint(bindings.depth) == depth) bindings.depth = GLint(next.depth);
-    std::swap(texture, next.texture);
+    std::swap(hardware_texture, next.texture);
     std::swap(depth, next.depth);
-    texture_w = w; texture_h = h;
-    width = height = 0; // No image has been submitted into the new storage yet.
+    framebuffer_w = w; framebuffer_h = h;
+    // The old hardware image no longer exists. An independently uploaded
+    // software image, however, must survive a hardware-only resize.
+    if (hardware_frame) {
+        texture = 0; width = height = texture_w = texture_h = 0;
+        hardware_frame = false;
+    }
     return true;
 }
 
@@ -304,8 +309,10 @@ void Video::stop_hardware() {
     else if (frontend) SDL_GL_MakeCurrent(window, frontend);
     if (framebuffer) glDeleteFramebuffers(1, &framebuffer);
     if (depth) glDeleteRenderbuffers(1, &depth);
-    if (texture) glDeleteTextures(1, &texture);
-    framebuffer = depth = texture = 0;
+    if (hardware_texture) glDeleteTextures(1, &hardware_texture);
+    if (software_texture) glDeleteTextures(1, &software_texture);
+    framebuffer = depth = texture = hardware_texture = software_texture = 0;
+    framebuffer_w = framebuffer_h = software_w = software_h = 0;
     if (core) SDL_GL_DestroyContext(core);
     core = nullptr;
     if (frontend) SDL_GL_MakeCurrent(window, frontend);
@@ -314,6 +321,7 @@ void Video::stop_hardware() {
 }
 
 void Video::clear_frame() {
+    texture = 0; hardware_frame = false;
     width = height = texture_w = texture_h = 0;
     format = RETRO_PIXEL_FORMAT_0RGB1555;
     rotation = 0;
@@ -323,8 +331,11 @@ void Video::clear_frame() {
 void Video::refresh(const void* data, unsigned w, unsigned h, size_t pitch) {
     if (!data) return; // Duplicate frame: keep the previous texture.
     if (data == RETRO_HW_FRAME_BUFFER_VALID) {
-        if (!hardware || w > texture_w || h > texture_h)
+        if (!hardware || !framebuffer || w > framebuffer_w || h > framebuffer_h)
             throw std::runtime_error("Hardware frame exceeds the negotiated framebuffer.");
+        texture = hardware_texture;
+        texture_w = framebuffer_w; texture_h = framebuffer_h;
+        hardware_frame = true;
         width = w; height = h;
         return;
     }
@@ -334,12 +345,31 @@ void Video::refresh(const void* data, unsigned w, unsigned h, size_t pitch) {
     GLenum layout = GL_BGRA, type = GL_UNSIGNED_SHORT_1_5_5_5_REV;
     if (format == RETRO_PIXEL_FORMAT_XRGB8888) type = GL_UNSIGNED_INT_8_8_8_8_REV;
     if (format == RETRO_PIXEL_FORMAT_RGB565) { layout = GL_RGB; type = GL_UNSIGNED_SHORT_5_6_5; }
-    if (!texture) glGenTextures(1, &texture);
-    glBindTexture(GL_TEXTURE_2D, texture);
+    // This callback may occur in the middle of a hardware core's retro_run.
+    // Keep its GL bindings and unpack interpretation intact, including when it
+    // has a PBO bound or non-default row skips / byte order.
+    struct UploadState {
+        std::array<GLint, 7> values{};
+        const std::array<GLenum, 7> names{GL_TEXTURE_BINDING_2D, GL_PIXEL_UNPACK_BUFFER_BINDING,
+            GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS,
+            GL_UNPACK_SKIP_PIXELS, GL_UNPACK_SWAP_BYTES};
+        UploadState() {
+            for (unsigned i = 0; i < values.size(); ++i) glGetIntegerv(names[i], &values[i]);
+        }
+        ~UploadState() {
+            glBindTexture(GL_TEXTURE_2D, GLuint(values[0]));
+            glBindBuffer(GL_PIXEL_UNPACK_BUFFER, GLuint(values[1]));
+            for (unsigned i = 2; i < values.size(); ++i) glPixelStorei(names[i], values[i]);
+        }
+    } upload;
+    if (!software_texture) glGenTextures(1, &software_texture);
+    glBindTexture(GL_TEXTURE_2D, software_texture);
     glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    if (texture_w != w || texture_h != h) {
-        texture_w = w; texture_h = h;
+    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0); glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+    glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE);
+    if (software_w != w || software_h != h) {
+        software_w = w; software_h = h;
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, w, h, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
@@ -354,7 +384,8 @@ void Video::refresh(const void* data, unsigned w, unsigned h, size_t pitch) {
             glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y, w, 1, layout, type,
                 static_cast<const char*>(data) + y * pitch);
     }
-    glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+    texture = software_texture; texture_w = software_w; texture_h = software_h;
+    hardware_frame = false;
     width = w; height = h;
 }
 
@@ -377,7 +408,7 @@ void Video::draw(const retro_game_geometry& geometry, bool linear) {
     if (!(layout.width > 0 && layout.height > 0)) return;
     float u = float(width) / texture_w, v = float(height) / texture_h;
     std::array<ImVec2, 4> uv{{{0, 0}, {u, 0}, {u, v}, {0, v}}};
-    if (hardware && hw.bottom_left_origin) uv = {{{0, v}, {u, v}, {u, 0}, {0, 0}}};
+    if (hardware_frame && hw.bottom_left_origin) uv = {{{0, v}, {u, v}, {u, 0}, {0, 0}}};
     unsigned r = rotation % 4;
     glUseProgram(presentation_program);
     glUniform4f(presentation_uniforms[0], 2 * layout.x / size.x - 1, 1 - 2 * layout.y / size.y,

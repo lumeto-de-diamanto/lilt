@@ -8,6 +8,7 @@
 #include <filesystem>
 #include <fstream>
 #include <string>
+#include <vector>
 #include <GL/gl.h>
 #include <GL/glext.h>
 
@@ -27,6 +28,7 @@ static std::array<uint32_t, 68 * 48> pixels32;
 static std::array<uint16_t, 68 * 48> pixels16;
 static retro_hw_render_callback hw{};
 static bool hardware = false, context_live = false;
+static bool mixed_video = false;
 static bool hardware_resize = false;
 static std::string hardware_size;
 static retro_system_av_info hardware_av{}, hardware_requested_av{};
@@ -127,7 +129,7 @@ void retro_init() {
     initialized = true;
     video = nullptr; audio = nullptr; audio_sample = nullptr; poll = nullptr; input = nullptr;
     single_audio = mixed_audio = false;
-    frame = 0; ram.fill(0); devices.fill(0); hardware = context_live = hardware_resize = false;
+    frame = 0; ram.fill(0); devices.fill(0); hardware = context_live = hardware_resize = mixed_video = false;
     settling_timing = false; reported_fps = 56.4;
     unavailable_saves = false;
     hardware_size = "initial"; hardware_av = {{64, 48, 96, 80, 4.f / 3.f}, {56.4, 44100}};
@@ -176,17 +178,25 @@ bool retro_load_game(const retro_game_info* game) {
         environment(RETRO_ENVIRONMENT_SET_VARIABLES, intermediate);
         environment(RETRO_ENVIRONMENT_SET_VARIABLES, final);
     }
+    format = std::strstr(game->path, ".565") ? RETRO_PIXEL_FORMAT_RGB565 :
+        std::strstr(game->path, ".1555") ? RETRO_PIXEL_FORMAT_0RGB1555 : RETRO_PIXEL_FORMAT_XRGB8888;
+    retro_pixel_format pixel_format = retro_pixel_format(format);
+    if (!environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &pixel_format)) return false;
     if (std::strstr(game->path, ".hw")) {
         hardware = true;
         hardware_resize = std::strstr(game->path, ".hw-resize");
-        if (hardware_resize) {
-            static retro_variable sizes[]{
-                {"fixture_hw_size", "Hardware size; initial|grow|shrink|same|geometry|invalid|timing|combined"}, {}};
-            environment(RETRO_ENVIRONMENT_SET_VARIABLES, sizes);
-        }
+        mixed_video = std::strstr(game->path, ".mixed-video");
+        retro_variable controls[3]{};
+        unsigned count = 0;
+        if (hardware_resize) controls[count++] =
+            {"fixture_hw_size", "Hardware size; initial|grow|shrink|same|geometry|invalid|timing|combined"};
+        if (mixed_video) controls[count++] =
+            {"fixture_video_output", "Video output; hardware|software|software-large|duplicate|software-then-hardware|sequence"};
+        if (count) environment(RETRO_ENVIRONMENT_SET_VARIABLES, controls);
         hw = {};
         hw.context_type = RETRO_HW_CONTEXT_OPENGL_CORE;
-        hw.version_major = 3; hw.version_minor = 3; hw.bottom_left_origin = true;
+        hw.version_major = 3; hw.version_minor = 3;
+        hw.bottom_left_origin = !std::strstr(game->path, ".top-left");
         hw.depth = true; hw.stencil = true;
         hw.cache_context = std::strstr(game->path, ".hw-resize-cached");
         hw.context_reset = []() {
@@ -205,10 +215,7 @@ bool retro_load_game(const retro_game_info* game) {
         hw.context_destroy = []() { context_live = false; ++ram[9]; };
         return environment(RETRO_ENVIRONMENT_SET_HW_RENDER, &hw);
     }
-    format = std::strstr(game->path, ".565") ? RETRO_PIXEL_FORMAT_RGB565 :
-        std::strstr(game->path, ".1555") ? RETRO_PIXEL_FORMAT_0RGB1555 : RETRO_PIXEL_FORMAT_XRGB8888;
-    retro_pixel_format pixel_format = retro_pixel_format(format);
-    return environment(RETRO_ENVIRONMENT_SET_PIXEL_FORMAT, &pixel_format);
+    return true;
 }
 void retro_unload_game() {}
 void retro_reset() {
@@ -339,6 +346,62 @@ void retro_run() {
                 }
             }
         }
+        if (mixed_video) {
+            retro_variable output{"fixture_video_output", nullptr};
+            environment(RETRO_ENVIRONMENT_GET_VARIABLE, &output);
+            if (output.value && std::strcmp(output.value, "sequence") == 0)
+                output.value = frame % 4 == 1 ? "software" : frame % 4 == 2 ? "duplicate" : "hardware";
+            if (output.value && std::strcmp(output.value, "hardware") != 0) {
+                bool followed_by_hardware = std::strcmp(output.value, "software-then-hardware") == 0;
+                if (std::strcmp(output.value, "duplicate") == 0) video(nullptr, 999, 777, 0);
+                else {
+                    // Padded, unaligned rows and four corners distinguish this
+                    // CPU frame from the hardware frame and expose orientation.
+                    bool large = std::strcmp(output.value, "software-large") == 0;
+                    unsigned w = large ? 128 : 32, h = large ? 96 : 24;
+                    unsigned bpp = format == RETRO_PIXEL_FORMAT_XRGB8888 ? 4 : 2, pitch = w * bpp + 3;
+                    // Spare readable padding also makes a broken frontend's
+                    // inherited unpack stride fail by pixels, not an OOB read.
+                    std::vector<unsigned char> pixels(pitch * h + 8192, 0x5a);
+                    constexpr std::array<uint32_t, 4> colors{0x000000ff, 0x00ffffff, 0x0000ff00, 0x00ff0000};
+                    for (unsigned y = 0; y < h; ++y) for (unsigned x = 0; x < w; ++x) {
+                        auto color = colors[y < h / 2 ? (x < w / 2 ? 0 : 1) : (x < w / 2 ? 3 : 2)];
+                        if (bpp == 4) std::memcpy(pixels.data() + y * pitch + x * bpp, &color, bpp);
+                        else {
+                            uint16_t value = format == RETRO_PIXEL_FORMAT_RGB565 ?
+                                uint16_t(((color >> 8) & 0xf800) | ((color >> 5) & 0x07e0) | ((color >> 3) & 0x001f)) :
+                                uint16_t(((color >> 9) & 0x7c00) | ((color >> 6) & 0x03e0) | ((color >> 3) & 0x001f));
+                            std::memcpy(pixels.data() + y * pitch + x * bpp, &value, bpp);
+                        }
+                    }
+                    GLint active = 0; glGetIntegerv(GL_ACTIVE_TEXTURE, &active);
+                    glActiveTexture(GL_TEXTURE3);
+                    GLuint texture = 0, buffer = 0;
+                    glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture);
+                    glGenBuffers(1, &buffer); glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffer);
+                    glBufferData(GL_PIXEL_UNPACK_BUFFER, 1, nullptr, GL_STATIC_DRAW);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 8); glPixelStorei(GL_UNPACK_ROW_LENGTH, 73);
+                    glPixelStorei(GL_UNPACK_SKIP_ROWS, 2); glPixelStorei(GL_UNPACK_SKIP_PIXELS, 3);
+                    glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_TRUE);
+                    auto state = [] {
+                        std::array<GLint, 8> value{};
+                        constexpr GLenum names[]{GL_ACTIVE_TEXTURE, GL_TEXTURE_BINDING_2D, GL_PIXEL_UNPACK_BUFFER_BINDING,
+                            GL_UNPACK_ALIGNMENT, GL_UNPACK_ROW_LENGTH, GL_UNPACK_SKIP_ROWS,
+                            GL_UNPACK_SKIP_PIXELS, GL_UNPACK_SWAP_BYTES};
+                        for (unsigned i = 0; i < value.size(); ++i) glGetIntegerv(names[i], &value[i]);
+                        return value;
+                    };
+                    auto before = state();
+                    video(pixels.data(), w, h, pitch);
+                    ram[11] = before == state();
+                    glDeleteBuffers(1, &buffer); glDeleteTextures(1, &texture);
+                    glPixelStorei(GL_UNPACK_ALIGNMENT, 4); glPixelStorei(GL_UNPACK_ROW_LENGTH, 0);
+                    glPixelStorei(GL_UNPACK_SKIP_ROWS, 0); glPixelStorei(GL_UNPACK_SKIP_PIXELS, 0);
+                    glPixelStorei(GL_UNPACK_SWAP_BYTES, GL_FALSE); glActiveTexture(GLenum(active));
+                }
+                if (!followed_by_hardware) { emit_audio(); ++frame; return; }
+            }
+        }
         // Non-cached cores model SwanStation: only context_reset rebuilds the
         // internal-resolution resources after an AV maximum-size change.
         unsigned w = hardware_resize ? hardware_render_width : 64;
@@ -351,7 +414,7 @@ void retro_run() {
         glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT | GL_STENCIL_BUFFER_BIT);
         glEnable(GL_SCISSOR_TEST); glScissor(0, 0, w, h);
         glClearColor(1, 0, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
-        glScissor(0, h / 2, w, h - h / 2);
+        glScissor(0, hw.bottom_left_origin ? h / 2 : 0, w, hw.bottom_left_origin ? h - h / 2 : h / 2);
         glClearColor(0, 1, 0, 0); glClear(GL_COLOR_BUFFER_BIT);
         glDisable(GL_SCISSOR_TEST);
         video(RETRO_HW_FRAME_BUFFER_VALID, w, h, 0);

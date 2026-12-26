@@ -828,8 +828,8 @@ bool Core::environment(unsigned cmd, void* data) {
                 // The core may render at the new size in this very retro_run.
                 // Prepare audio before resizing, then commit only if both work.
                 resized = video.framebuffer &&
-                    (video.texture_w != std::max(next.geometry.max_width, next.geometry.base_width) ||
-                     video.texture_h != std::max(next.geometry.max_height, next.geometry.base_height));
+                    (video.framebuffer_w != std::max(next.geometry.max_width, next.geometry.base_width) ||
+                     video.framebuffer_h != std::max(next.geometry.max_height, next.geometry.base_height));
                 if (video.framebuffer && !video.resize_hardware(next.geometry)) return false;
                 if (pending.stream) {
                     std::swap(audio.stream, pending.stream);
