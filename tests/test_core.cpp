@@ -119,7 +119,8 @@ void retro_get_system_av_info(retro_system_av_info* info) {
 bool retro_load_game(const retro_game_info* game) {
     if (std::strstr(game->path, ".notice")) {
         char text[] = "arbitrary core notification\nwith additional details";
-        retro_message_ext message{text, 5000, 7, RETRO_LOG_ERROR, RETRO_MESSAGE_TARGET_OSD,
+        auto level = std::strstr(game->path, ".notice-info") ? RETRO_LOG_INFO : RETRO_LOG_ERROR;
+        retro_message_ext message{text, 5000, 7, level, RETRO_MESSAGE_TARGET_OSD,
                                   RETRO_MESSAGE_TYPE_NOTIFICATION, -1};
         environment(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &message);
         text[0] = '\0';

@@ -173,11 +173,14 @@ static void hardware_test(const Frontend& app) {
 }
 
 static void notification_setting_tests(const Frontend& app) {
-    auto data = app.root / "notification-data", game = app.root / "startup.notice.8888", report = app.root / "notification.json";
+    auto data = app.root / "notification-data", game = app.root / "startup.notice-info.8888", report = app.root / "notification.json";
     test::write(game, "fixture");
-    for (bool enabled : {false, true}) {
-        test::write(data / "settings.json", Json{{"fullscreen", false}, {"core_notifications", enabled},
-            {"profiles", {{game.string(), {{"frontend", {{"core_notifications", !enabled}}}}}}}}.dump());
+    for (const auto& policy : {Json(false), Json(true), Json("debug"), Json("info"),
+                               Json("warning"), Json("error"), Json("none")}) {
+        auto level = policy.is_boolean() ? (policy.get<bool>() ? "debug" : "none") : policy.get<std::string>();
+        bool enabled = level == "debug" || level == "info"; // The startup fixture sends an info message.
+        test::write(data / "settings.json", Json{{"fullscreen", false}, {"core_notifications", policy},
+            {"profiles", {{game.string(), {{"frontend", {{"core_notifications", enabled ? "none" : "debug"}}}}}}}}.dump());
         app.run({"--core", app.fixture.string(), "--game", game.string(), "--data-dir", data.string(),
                  "--frames", "3", "--hidden", "--report", report.string()});
         auto stats = Json::parse(test::read(report));
@@ -186,7 +189,7 @@ static void notification_setting_tests(const Frontend& app) {
             return note.value("source", "") == "core" && note.value("visible", false);
         });
         require(displayed == enabled, "startup notification ignored the saved global policy");
-        require(Json::parse(test::read(data / "settings.json"))["core_notifications"] == enabled,
+        require(Json::parse(test::read(data / "settings.json"))["core_notifications"] == level,
                 "launch changed the saved notification policy");
     }
 }

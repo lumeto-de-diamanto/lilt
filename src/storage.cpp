@@ -12,6 +12,13 @@ static bool valid_nes_multitap(const std::string& value) {
     return value == "auto" || value == "off" || value == "four_score" || value == "famicom";
 }
 
+unsigned core_notification_threshold(const std::string& level) {
+    static constexpr std::array<std::string_view, 5> levels{"debug", "info", "warning", "error", "none"};
+    auto found = std::find(levels.begin(), levels.end(), level);
+    if (found == levels.end()) throw std::runtime_error("Invalid core notification severity.");
+    return unsigned(found - levels.begin());
+}
+
 static bool valid_ds_gyro_sensitivity(const Json& value) {
     // Presets are UI choices, not the persisted format. Preserve the original
     // supported range when the list changes (e.g. an existing 125% setting).
@@ -122,7 +129,12 @@ Settings::Settings(fs::path data) {
         fps = j.value("fps", false);
         pause_on_controller_disconnect = j.value("pause_on_controller_disconnect", true);
         rumble = j.value("rumble", true);
-        core_notifications = j.value("core_notifications", true);
+        auto notifications = j.value("core_notifications", Json("info"));
+        // Preserve the old toggle's behavior when loading an existing file.
+        if (notifications.is_boolean()) notifications = notifications.get<bool>() ? "debug" : "none";
+        if (!notifications.is_string()) throw std::runtime_error("Invalid core notification severity.");
+        core_notifications = notifications.get<std::string>();
+        core_notification_threshold(core_notifications);
         ds_motion_pointer = j.value("ds_motion_pointer", false);
         for (unsigned axis = 0; axis < ds_gyro_sensitivity.size(); ++axis) {
             // Preserve the earlier shared speed on both axes unless explicitly
@@ -329,7 +341,10 @@ Json Settings::value(const std::string& key) const {
 
 void Settings::set_value(const std::string& key, const Json& new_value, bool per_game) {
     auto original = general_value(key);
-    if (ds_gyro_axis(key) >= 0) {
+    if (key == "core_notifications") {
+        if (!new_value.is_string()) throw std::runtime_error("Invalid core notification severity.");
+        core_notification_threshold(new_value.get<std::string>());
+    } else if (ds_gyro_axis(key) >= 0) {
         if (!valid_ds_gyro_sensitivity(new_value)) throw std::runtime_error("Invalid DS gyro sensitivity.");
     } else if (original.type() != new_value.type()) throw std::runtime_error("Invalid setting type.");
     if (key == "rumble" && per_game) throw std::runtime_error("Rumble can only be configured globally.");
@@ -354,7 +369,7 @@ void Settings::set_value(const std::string& key, const Json& new_value, bool per
     else if (key == "fps") fps = new_value.get<bool>();
     else if (key == "pause_on_controller_disconnect") pause_on_controller_disconnect = new_value.get<bool>();
     else if (key == "rumble") rumble = new_value.get<bool>();
-    else if (key == "core_notifications") core_notifications = new_value.get<bool>();
+    else if (key == "core_notifications") core_notifications = new_value.get<std::string>();
     else if (key == "ds_motion_pointer") ds_motion_pointer = new_value.get<bool>();
     else if (int axis = ds_gyro_axis(key); axis >= 0) ds_gyro_sensitivity[axis] = new_value.get<int>();
     else if (key == "linear") linear = new_value.get<bool>();

@@ -120,7 +120,7 @@ Core::Core(Settings& s, Video& v, Input& i) : settings(s), video(v), input(i) {
     if (current) throw std::runtime_error("Only one core may be active.");
     current = this;
     input.set_rumble_enabled(settings.rumble);
-    set_notifications_enabled(settings.core_notifications);
+    set_notification_level(settings.core_notifications);
 }
 
 Core::~Core() {
@@ -131,7 +131,7 @@ Core::~Core() {
 void Core::load(const fs::path& core_file, const fs::path& content_path) {
     unload();
     input.set_rumble_enabled(settings.rumble);
-    set_notifications_enabled(settings.core_notifications);
+    set_notification_level(settings.core_notifications);
     path = fs::absolute(core_file).lexically_normal();
     game = fs::absolute(content_path).lexically_normal();
     if (!fs::is_regular_file(game)) throw std::runtime_error("Game file not found: " + game.string());
@@ -551,11 +551,12 @@ void Core::log(retro_log_level level, const char* format, ...) {
     va_end(args);
 }
 
-void Core::set_notifications_enabled(bool enabled) {
+void Core::set_notification_level(const std::string& level) {
+    auto minimum = core_notification_threshold(level);
     std::lock_guard lock(notification_mutex);
-    if (notifications_enabled != enabled) last_status_notification.reset();
-    notifications_enabled = enabled;
-    if (!enabled) pending_notifications.clear();
+    if (notification_minimum != minimum) last_status_notification.reset();
+    notification_minimum = minimum;
+    std::erase_if(pending_notifications, [minimum](const auto& n) { return unsigned(n.level) < minimum; });
 }
 
 void Core::post_notification(CoreNotification notification) {
@@ -563,7 +564,8 @@ void Core::post_notification(CoreNotification notification) {
     // Cores may report loading progress from worker threads. Own the text and
     // hand it to the UI without calling any UI code from a core callback.
     std::lock_guard lock(notification_mutex);
-    if (!notifications_enabled) return;
+    if (notification.level < RETRO_LOG_DEBUG || notification.level > RETRO_LOG_ERROR ||
+        unsigned(notification.level) < notification_minimum) return;
     if (notification.status_update()) {
         // Some cores refresh a live OSD every frame. Show a value when it
         // changes, not on every refresh, and rearm after a pause in the stream.

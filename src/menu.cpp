@@ -21,6 +21,15 @@ constexpr std::array<ImU32, 8> player_previews{
     IM_COL32(238, 142, 219, 255), IM_COL32(237, 179, 117, 255), IM_COL32(104, 217, 205, 255),
     IM_COL32(229, 240, 244, 255), IM_COL32(237, 237, 117, 255)};
 std::string bool_label(bool value) { return value ? "On" : "Off"; }
+const char* core_message_prefix(retro_log_level level) {
+    switch (level) {
+        case RETRO_LOG_DEBUG: return "Core debug: ";
+        case RETRO_LOG_INFO: return "Core info: ";
+        case RETRO_LOG_WARN: return "Core warning: ";
+        case RETRO_LOG_ERROR: return "Core error: ";
+        default: return "Core: ";
+    }
+}
 std::string display_label(const std::string& value) {
     return value.empty() ? "Primary display (SDL / compositor)" : value;
 }
@@ -133,7 +142,7 @@ void Menu::apply_settings(bool controllers) {
         applied_fullscreen = fullscreen;
     }
     input.set_rumble_enabled(settings.rumble);
-    core.set_notifications_enabled(settings.core_notifications);
+    core.set_notification_level(settings.core_notifications);
     if (!settings.value("ds_motion_pointer").get<bool>()) input.set_motion_enabled(false);
     if (core.loaded) {
         core.refresh_options();
@@ -545,8 +554,10 @@ void Menu::rebuild() {
             if (!per_game) add_navigation("directories", "Directories", "Choose core, game and data locations.", Page::Directories);
             if (!per_game) add_navigation("controller-settings", "Controllers",
                 "Configure rumble, disconnect behavior and keyboard input.", Page::ControllerSettings);
-            if (!per_game) add_frontend("core_notifications", "Show core notifications",
-                "Show on-screen messages from emulation cores. Lilt alerts and core logging are unaffected.", false);
+            if (!per_game) add_frontend("core_notifications", "Core notifications",
+                "Choose the minimum severity of on-screen core messages. Lilt alerts and core logging are unaffected.", false,
+                {{"Debug and up", "debug"}, {"Info and up", "info"}, {"Warnings and up", "warning"},
+                 {"Errors only", "error"}, {"None", "none"}});
             break;
         case Page::ControllerSettings:
             title = "Controller settings";
@@ -1248,9 +1259,9 @@ void Menu::draw() {
 }
 
 void Menu::draw_notifications() {
-    core.set_notifications_enabled(settings.core_notifications);
-    if (!settings.core_notifications)
-        std::erase_if(notifications, [](const auto& n) { return n.from_core; });
+    core.set_notification_level(settings.core_notifications);
+    auto minimum = core_notification_threshold(settings.core_notifications);
+    std::erase_if(notifications, [minimum](const auto& n) { return n.from_core && unsigned(n.level) < minimum; });
     auto& io = ImGui::GetIO();
     if (io.DisplaySize.x <= 0 || io.DisplaySize.y <= 0) return;
     update_layout();
@@ -1264,7 +1275,8 @@ void Menu::draw_notifications() {
         // Live OSDs often request only a few milliseconds because they expect
         // continuous refresh. Changed values need a readable transient lifetime.
         if (message.status_update()) duration = std::max(duration, 2.0);
-        Notification notification{std::move(message.text), message.level >= RETRO_LOG_WARN, time + duration};
+        Notification notification{core_message_prefix(message.level) + message.text,
+                                  message.level >= RETRO_LOG_WARN, time + duration};
         notification.from_core = true;
         notification.status_update = message.status_update();
         notification.priority = message.priority;

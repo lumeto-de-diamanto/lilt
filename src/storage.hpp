@@ -31,7 +31,7 @@ struct Settings {
     bool fullscreen = true, fps = false, multitap = false, linear = false;
     bool pause_on_controller_disconnect = true;
     bool rumble = true;
-    bool core_notifications = true;
+    std::string core_notifications = "info";
     bool ds_motion_pointer = false;
     std::array<int, 2> ds_gyro_sensitivity{100, 100};
     std::string nes_multitap = "auto";
@@ -72,6 +72,8 @@ struct Settings {
 };
 
 std::string lower(std::string text);
+// Libretro severity order (debug through error); the next threshold means none.
+unsigned core_notification_threshold(const std::string& level);
 std::string console_name(const fs::path& core);
 // Extension-based hints in priority order, not guaranteed content detection.
 std::vector<std::string> suggested_core(const fs::path& game);

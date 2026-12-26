@@ -683,10 +683,10 @@ static void core_notification_tests(MenuHarness& h, const fs::path& fixture, con
         // also permits a fresh status, without replaying the disabled backlog.
         advance(3000); submit(); h.frame();
         require(messages().size() == 1, "status did not rearm after a quiet interval");
-        h.settings.core_notifications = false; h.frame();
+        h.settings.core_notifications = "none"; h.frame();
         submit(); h.frame();
         require(messages().empty(), "disabled status updates created a notification");
-        h.settings.core_notifications = true; h.frame();
+        h.settings.core_notifications = "debug"; h.frame();
         require(messages().empty(), "enabling OSD replayed a disabled status");
         submit(); h.frame();
         require(messages().size() == 1, "enabling OSD did not permit a fresh status");
@@ -733,17 +733,97 @@ static void core_notification_tests(MenuHarness& h, const fs::path& fixture, con
         advance(60000);
     }
 
+    // Severity is a global OSD filter, not a log filter. Test machine values
+    // and rendered payloads without fixing any human-facing prefix wording.
+    {
+        const std::array<const char*, 5> policies{"debug", "info", "warning", "error", "none"};
+        const std::string payload = "synthetic severity payload";
+        std::set<std::string> prefixes;
+        auto submit_levels = [&](retro_message_target target) {
+            for (unsigned level = RETRO_LOG_DEBUG; level <= RETRO_LOG_ERROR; ++level) {
+                retro_message_ext notice{payload.c_str(), 2000, level, retro_log_level(level), target,
+                                         RETRO_MESSAGE_TYPE_NOTIFICATION, -1};
+                CaptureLog log(h.settings.root);
+                require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &notice), "submit severity notification");
+                require(log.text().empty() == (target == RETRO_MESSAGE_TARGET_OSD || level == RETRO_LOG_DEBUG),
+                        "OSD severity filter changed core logging");
+            }
+        };
+        h.main(); h.choose("settings");
+        for (unsigned minimum = 0; minimum < policies.size(); ++minimum) {
+            h.choose("core_notifications");
+            auto choices = h.state()["dropdown_values"];
+            for (const char* policy : policies)
+                require(std::find(choices.begin(), choices.end(), Json(policy)) != choices.end(),
+                        "notification selector is missing a severity");
+            h.choice(policies[minimum]);
+            require(Settings(h.settings.root).value("core_notifications") == policies[minimum],
+                    "notification selector did not persist its severity");
+            submit_levels(RETRO_MESSAGE_TARGET_ALL);
+            h.frame(); current = messages();
+            require(current.size() == policies.size() - 1 - minimum, "incorrect notification severity cutoff");
+            for (const auto& notice : current) {
+                require(notice["level"].get<unsigned>() >= minimum, "lower-severity notification passed the filter");
+                auto text = notice["text"].get<std::string>();
+                require(text.size() > payload.size() && text.ends_with(payload),
+                        "core notification lacks a prefix or changed the payload");
+                if (minimum == 0) prefixes.insert(text.substr(0, text.size() - payload.size()));
+                fits(notice);
+            }
+            retro_message legacy{payload.c_str(), 120};
+            {
+                CaptureLog log(h.settings.root);
+                require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &legacy) && !log.text().empty(),
+                        "severity filtering changed legacy logging");
+            }
+            h.frame();
+            require(messages().size() == current.size() + (minimum <= RETRO_LOG_INFO ? 1 : 0),
+                    "legacy message did not use info severity");
+            h.menu.notify(payload, true); h.frame();
+            auto state = h.state();
+            auto frontend = std::find_if(state["notification_details"].begin(), state["notification_details"].end(),
+                [](const auto& n) { return n["source"] == "frontend"; });
+            require(frontend != state["notification_details"].end() && (*frontend)["visible"].get<bool>() &&
+                    (*frontend)["text"].get<std::string>().size() == payload.size() &&
+                    (*frontend)["text"].get<std::string>().ends_with(payload),
+                    "severity filtering hid or prefixed a frontend alert");
+            advance(60000);
+        }
+        require(prefixes.size() == 4, "core severity prefixes do not distinguish the levels");
+
+        h.choose("core_notifications"); h.choice("debug");
+        submit_levels(RETRO_MESSAGE_TARGET_OSD); h.frame();
+        require(messages().size() == 4, "initial severity notifications were lost");
+        h.settings.set_value("core_notifications", "warning"); h.menu.apply_settings(); h.frame();
+        current = messages();
+        require(current.size() == 2 && std::all_of(current.begin(), current.end(), [](const auto& n) {
+                    return n["level"] >= RETRO_LOG_WARN;
+                }), "raising the threshold did not selectively clear active core notifications");
+        advance(60000);
+        h.settings.set_value("core_notifications", "debug"); h.menu.apply_settings();
+        submit_levels(RETRO_MESSAGE_TARGET_OSD);
+        h.settings.set_value("core_notifications", "warning"); h.menu.apply_settings(); h.frame();
+        current = messages();
+        require(current.size() == 2 && std::all_of(current.begin(), current.end(), [](const auto& n) {
+                    return n["level"] >= RETRO_LOG_WARN;
+                }), "raising the threshold did not selectively clear pending core notifications");
+        h.settings.set_value("core_notifications", "debug"); h.menu.apply_settings(); h.frame();
+        require(messages().size() == 2, "lowering the threshold replayed suppressed notifications");
+        h.choose("core_notifications"); h.choice("debug");
+        advance(60000); h.main(); h.choose("resume");
+    }
+
     // A global preference suppresses only core OSD messages, not frontend alerts
     // or the core's log output. Disabled messages must not replay when enabled.
     h.main(); h.choose("settings");
-    require(h.has("core_notifications"), "global core notification toggle is missing");
-    h.choose("core_notifications"); h.choice(false);
-    require(Settings(h.settings.root).value("core_notifications") == false, "menu did not save the notification preference");
+    require(h.has("core_notifications"), "global core notification selector is missing");
+    h.choose("core_notifications"); h.choice("none");
+    require(Settings(h.settings.root).value("core_notifications") == "none", "menu did not save the notification preference");
     auto config = h.settings.config;
     h.settings.config = h.settings.root / "blocked-notification-write"; fs::create_directory(h.settings.config);
-    h.choose("core_notifications"); h.choice(true);
+    h.choose("core_notifications"); h.choice("debug");
     h.settings.config = config;
-    require(h.settings.value("core_notifications") == false && Settings(h.settings.root).value("core_notifications") == false,
+    require(h.settings.value("core_notifications") == "none" && Settings(h.settings.root).value("core_notifications") == "none",
             "failed menu save changed the notification policy");
     retro_message disabled_legacy{"arbitrary suppressed legacy notice", 120};
     require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE, &disabled_legacy), "accept disabled legacy notification");
@@ -757,16 +837,16 @@ static void core_notification_tests(MenuHarness& h, const fs::path& fixture, con
     auto frontend_count = notices(h);
     h.menu.notify("an unrelated frontend alert", true); h.frame();
     require(messages().empty() && notices(h) > frontend_count, "notification toggle hid frontend alerts or left core notices");
-    h.choose("core_notifications"); h.choice(true);
+    h.choose("core_notifications"); h.choice("debug");
     require(messages().empty(), "re-enabling notifications replayed suppressed messages");
     require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &single), "submit re-enabled core notification");
     h.frame(); require(messages().size() == 1, "re-enabling did not restore core notifications");
-    h.choose("core_notifications"); h.choice(false);
+    h.choose("core_notifications"); h.choice("none");
     require(messages().empty() && notices(h) > 0, "disabling did not clear active core notifications selectively");
     h.choose("core_notifications");
     require(Core::environment_cb(RETRO_ENVIRONMENT_SET_MESSAGE_EXT, &single), "accept suppressed pending notification");
-    h.choice(true);
-    require(messages().empty() && Settings(h.settings.root).value("core_notifications") == true,
+    h.choice("debug");
+    require(messages().empty() && Settings(h.settings.root).value("core_notifications") == "debug",
             "pending disabled messages leaked through or enabling did not persist");
     h.display(true);
     require(!h.has("core_notifications"), "notification policy was exposed as a per-game preference");

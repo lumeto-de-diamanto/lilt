@@ -192,28 +192,59 @@ int main() {
             Settings loaded(legacy);
             check(loaded.pause_on_controller_disconnect && loaded.fps, "legacy disconnect pause default");
             check(loaded.rumble, "legacy rumble default");
-            check(loaded.value("core_notifications") == true, "legacy settings disabled core notifications");
+            check(loaded.value("core_notifications") == "info", "missing notification preference did not use the default severity");
             check(!loaded.ds_motion_pointer, "legacy motion default");
             check(loaded.ds_gyro_sensitivity == std::array<int, 2>{100, 100}, "legacy sensitivity default");
         }
         {
             Settings notifications(root / "notification-settings");
-            check(notifications.general_value("core_notifications") == true, "core notifications default disabled");
-            notifications.set_value("core_notifications", false); notifications.write();
+            check(notifications.general_value("core_notifications") == "info", "default notification severity is incorrect");
+            for (const char* level : {"debug", "info", "warning", "error", "none"}) {
+                notifications.set_value("core_notifications", level); notifications.write();
+                check(Settings(notifications.root).value("core_notifications") == level,
+                      "notification severity did not survive a settings roundtrip");
+            }
             Settings restored(notifications.root);
-            check(restored.value("core_notifications") == false, "core notification preference was not saved");
+            check(restored.value("core_notifications") == "none", "core notification preference was not saved");
             auto game = root / "notification-game.rom";
             restored.activate_game(game);
             auto profiles = restored.profiles;
             bool rejected = false;
-            try { restored.set_value("core_notifications", true, true); } catch (...) { rejected = true; }
-            check(rejected && restored.profiles == profiles && restored.value("core_notifications") == false,
+            try { restored.set_value("core_notifications", "debug", true); } catch (...) { rejected = true; }
+            check(rejected && restored.profiles == profiles && restored.value("core_notifications") == "none",
                   "global core notification policy accepted a game override");
-            restored.profiles[restored.active_game]["frontend"]["core_notifications"] = true;
-            check(restored.value("core_notifications") == false, "loaded game profile bypassed the global notification policy");
-            restored.set_value("core_notifications", true); restored.write();
+            restored.profiles[restored.active_game]["frontend"]["core_notifications"] = "debug";
+            restored.launch_frontend["core_notifications"] = "debug";
+            check(restored.value("core_notifications") == "none", "game or launch overrides bypassed the global notification policy");
+            for (const auto& invalid : {Json("invalid"), Json(""), Json(true), Json(2), Json(), Json::array()}) {
+                bool rejected = false;
+                try { restored.set_value("core_notifications", invalid); } catch (...) { rejected = true; }
+                check(rejected && restored.value("core_notifications") == "none",
+                      "invalid notification severity changed the policy");
+            }
+            restored.set_value("core_notifications", "info"); restored.write();
             Settings enabled(restored.root); enabled.activate_game(game);
-            check(enabled.value("core_notifications") == true, "core notifications could not be re-enabled");
+            check(enabled.value("core_notifications") == "info", "core notifications could not be re-enabled");
+        }
+        for (bool enabled : {false, true}) {
+            auto legacy = root / (enabled ? "notifications-on" : "notifications-off");
+            fs::create_directories(legacy);
+            std::ofstream(legacy / "settings.json") << Json{{"core_notifications", enabled}};
+            Settings migrated(legacy);
+            auto policy = enabled ? "debug" : "none";
+            check(migrated.value("core_notifications") == policy, "legacy notification preference changed during migration");
+            migrated.write();
+            check(Settings(legacy).value("core_notifications") == policy, "migrated notification preference did not persist");
+        }
+        {
+            auto invalid = root / "invalid-notification-settings";
+            fs::create_directories(invalid);
+            for (const auto& value : {Json("invalid"), Json(1), Json(), Json::array()}) {
+                std::ofstream(invalid / "settings.json") << Json{{"core_notifications", value}};
+                bool rejected = false;
+                try { Settings loaded(invalid); } catch (...) { rejected = true; }
+                check(rejected, "invalid persisted notification severity was accepted");
+            }
         }
         settings.set_value("pause_on_controller_disconnect", false);
         settings.set_value("rumble", false);
