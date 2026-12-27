@@ -33,7 +33,7 @@ void Menu::browse(const fs::path& directory) {
     // Enumerate before changing state, so an inaccessible directory keeps the old list.
     fs::directory_iterator test(checked);
     location.directory = checked;
-    location.selected = "back"; location.scroll = 0;
+    location.selected = "parent"; location.scroll = 0;
     if (location.directory_key.empty()) last_game_browser = checked;
     rebuild();
 }

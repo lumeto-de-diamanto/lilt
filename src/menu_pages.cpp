@@ -209,23 +209,22 @@ void Menu::rebuild() {
         case Page::Cores: {
             title = "Choose core";
             auto suggestions = suggested_core(pending_game);
-            auto rank = [&](const fs::path& path) -> size_t {
-                auto found = std::find(suggestions.begin(), suggestions.end(), lower(path.filename().string()));
-                return size_t(found - suggestions.begin());
+            auto suggested = [&](const fs::path& path) {
+                return std::find(suggestions.begin(), suggestions.end(), lower(path.filename().string())) != suggestions.end();
             };
             std::vector<fs::path> paths;
             for (const auto& entry : fs::directory_iterator(settings.cores))
                 if (entry.is_regular_file() && lower(entry.path().extension().string()) == ".so") paths.push_back(entry.path());
             std::sort(paths.begin(), paths.end(), [&](const auto& a, const auto& b) {
-                auto ra = rank(a), rb = rank(b);
-                if (ra != rb) return ra < rb;
-                auto na = lower(a.filename().string()), nb = lower(b.filename().string());
+                bool sa = suggested(a), sb = suggested(b);
+                if (sa != sb) return sa;
+                auto na = lower(core_name(a)), nb = lower(core_name(b));
                 return na == nb ? a.filename().string() < b.filename().string() : na < nb;
             });
             for (const auto& path : paths) {
                 Row row; row.id = path.string();
                 row.icon = "cpu";
-                row.label = core_name(path) + (rank(path) < suggestions.size() ? " (Suggested)" : "");
+                row.label = core_name(path) + (suggested(path) ? " (Suggested)" : "");
                 row.value = console_name(path);
                 row.description = "Start this game with " + core_name(path) + ".";
                 row.action = [this, path] { launch(path); };

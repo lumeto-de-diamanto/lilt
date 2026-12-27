@@ -108,8 +108,10 @@ static void navigation_tests(MenuHarness& h) {
     for (const char* key : {"cores", "games", "data", "system", "saves"}) {
         h.focus(key); auto before = h.navigation();
         h.choose(key);
+        require(h.state()["selection"] == "parent", "directory picker did not default to its parent action");
         auto picker_depth = h.state()["history_depth"];
         h.choose("parent");
+        require(h.state()["selection"] == "parent", "directory picker traversal lost its default selection");
         require(h.state()["history_depth"] == picker_depth, "directory traversal created an extra back step");
         h.choose("back");
         require(h.navigation() == before, "directory picker did not restore parent navigation");
@@ -119,11 +121,16 @@ static void navigation_tests(MenuHarness& h) {
 
 static void browser_tests(MenuHarness& h, const fs::path& games, const fs::path& fixture) {
     h.choose("start");
+    require(h.state()["selection"] == "parent", "game browser did not default to its parent action");
     require(h.has((games / "Standalone.bin").string()), "standalone BIN file was hidden");
     for (const char* file : {"cover.png", "settings.cfg", "save.srm", "save.sav", "clock.rtc", ".hidden.menu"})
         require(!h.has((games / file).string()), "hidden or sidecar file was offered as a game");
     auto depth = h.state()["history_depth"];
-    h.choose((games / "folder").string()); h.choose("parent");
+    h.choose((games / "folder").string());
+    require(h.state()["selection"] == "parent", "empty directory did not default to its parent action");
+    h.key(SDL_SCANCODE_RETURN);
+    require(h.has((games / "folder").string()) && h.state()["selection"] == "parent",
+            "default browser action did not return to the parent directory");
     require(h.state()["history_depth"] == depth, "browser traversal created extra back steps");
     auto last = (games / "Other29.menu").string();
     h.focus(last);
@@ -153,6 +160,52 @@ static void browser_tests(MenuHarness& h, const fs::path& games, const fs::path&
     h.core.run(); h.main();
     require(Settings(h.settings.root).preferred_cores.at(Settings::game_identity(game)) == fixture.string(),
             "successful launch was not remembered");
+}
+
+static void core_ordering_tests(MenuHarness& h, const fs::path& root) {
+    auto old_cores = h.settings.cores;
+    auto cores = root / "ordering-cores";
+    // Synthetic files are listed but never loaded.
+    for (const char* file : {"swanstation_libretro.so", "stella2023_libretro.so",
+                             "picodrive_libretro.so", "pcsx2_libretro.so",
+                             "mupen64plus_next_libretro.so", "dolphin_libretro.so",
+                             "Zulu_libretro.so", "aaa_libretro.so", "z_bsnes_libretro.so"})
+        test::write(cores / file, "fixture");
+    h.settings.cores = cores;
+    auto games = h.settings.game_directory;
+    auto iso = games / "Ordering.iso", bin = games / "Ordering.bin";
+    test::write(iso, "fixture"); test::write(bin, "fixture");
+    h.main(); h.choose("start");
+    auto check_order = [&](const fs::path& game, const std::vector<std::string>& files) {
+        h.choose(game.string());
+        std::vector<std::string> expected{"back"};
+        for (const auto& file : files) expected.push_back((cores / file).string());
+        require(h.state()["ids"] == Json(expected),
+                "core picker did not put alphabetized suggestions before alphabetized alternatives");
+        require(h.state()["selection"] == expected[1], "core picker did not select its first suggestion");
+        h.choose("back");
+        require(h.state()["selection"] == game.string(), "core picker lost the selected game on return");
+    };
+    check_order(iso, {"dolphin_libretro.so", "pcsx2_libretro.so", "picodrive_libretro.so",
+                      "swanstation_libretro.so", "aaa_libretro.so", "z_bsnes_libretro.so",
+                      "mupen64plus_next_libretro.so", "stella2023_libretro.so", "Zulu_libretro.so"});
+    check_order(bin, {"mupen64plus_next_libretro.so", "pcsx2_libretro.so", "picodrive_libretro.so",
+                      "stella2023_libretro.so", "swanstation_libretro.so", "aaa_libretro.so",
+                      "z_bsnes_libretro.so", "dolphin_libretro.so", "Zulu_libretro.so"});
+    auto identity = Settings::game_identity(iso);
+    h.settings.preferred_cores[identity] = (cores / "aaa_libretro.so").string();
+    h.choose(iso.string());
+    require(h.state()["selection"] == (cores / "aaa_libretro.so").string(),
+            "alphabetical ordering overrode the remembered core");
+    h.choose("back");
+    h.settings.preferred_cores[identity] = (cores / "absent_libretro.so").string();
+    h.choose(iso.string());
+    require(h.state()["selection"] == (cores / "dolphin_libretro.so").string(),
+            "unavailable remembered core did not fall back to the first alphabetical suggestion");
+    h.choose("back");
+    h.settings.preferred_cores.erase(identity);
+    h.settings.cores = old_cores;
+    h.main();
 }
 
 static void controller_tests(MenuHarness& h, SDL_JoystickID id) {
@@ -1216,6 +1269,7 @@ int main(int argc, char** argv) {
         Menu menu(settings, video, input, core);
         MenuHarness h{settings, video, input, core, menu}; h.frame();
         navigation_tests(h);
+        core_ordering_tests(h, root);
         auto id = attach(h);
         browser_tests(h, games, fixture);
         controller_tests(h, id);
