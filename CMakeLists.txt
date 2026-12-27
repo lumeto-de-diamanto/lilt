@@ -186,6 +186,18 @@ if(BUILD_TESTING)
   target_compile_options(binding_tests PRIVATE -Wall -Wextra -Wpedantic)
   add_test(NAME bindings COMMAND binding_tests)
   set_tests_properties(bindings PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
+  add_executable(audio_tests tests/audio_tests.cpp src/input.cpp src/storage.cpp)
+  target_include_directories(audio_tests PRIVATE src ${libretro_SOURCE_DIR}/include)
+  target_link_libraries(audio_tests PRIVATE SDL3::SDL3 nlohmann_json::nlohmann_json GamepadMotionHelpers::GamepadMotionHelpers)
+  target_compile_options(audio_tests PRIVATE -Wall -Wextra -Wpedantic)
+  # A clocked memory stream replaces the device; no wall-clock or hardware input.
+  target_link_options(audio_tests PRIVATE
+    "-Wl,--wrap=SDL_OpenAudioDeviceStream" "-Wl,--wrap=SDL_GetAudioStreamDevice"
+    "-Wl,--wrap=SDL_GetAudioDeviceFormat" "-Wl,--wrap=SDL_ResumeAudioStreamDevice"
+    "-Wl,--wrap=SDL_PauseAudioStreamDevice" "-Wl,--wrap=SDL_GetTicksNS"
+    "-Wl,--wrap=SDL_SetAudioStreamFrequencyRatio" "-Wl,--wrap=SDL_PutAudioStreamData")
+  add_test(NAME audio COMMAND audio_tests)
+  set_tests_properties(audio PROPERTIES ENVIRONMENT "SDL_VIDEO_DRIVER=dummy;SDL_AUDIO_DRIVER=dummy")
   # Display-dependent suites run on disposable displays, never the user's desktop.
   add_executable(core_callback_tests tests/core_callback_tests.cpp src/core.cpp src/video.cpp src/input.cpp src/storage.cpp)
   target_include_directories(core_callback_tests PRIVATE src ${libretro_SOURCE_DIR}/include)

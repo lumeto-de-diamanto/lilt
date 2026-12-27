@@ -485,6 +485,7 @@ void Audio::open(double sample_rate) {
     if (stream) SDL_DestroyAudioStream(stream);
     stream = next.release();
     rate = wanted;
+    reset_queue_control();
     discard_pending(); // Never reinterpret old-rate samples in the new stream.
     std::cerr << "Audio: " << SDL_GetCurrentAudioDriver() << ", " << rate << " Hz\n";
 }
@@ -493,14 +494,98 @@ void Audio::pause(bool paused) {
     discard_pending();
     if (stream) {
         SDL_ClearAudioStream(stream);
+        if (playback_ratio != 1 && !SDL_SetAudioStreamFrequencyRatio(stream, 1))
+            throw std::runtime_error(std::string("Audio: ") + SDL_GetError());
+        reset_queue_control();
         if (paused) SDL_PauseAudioStreamDevice(stream);
         else if (!SDL_ResumeAudioStreamDevice(stream))
             throw std::runtime_error(std::string("Audio: ") + SDL_GetError());
-    }
+    } else reset_queue_control();
     muted = paused;
 }
 
 void Audio::discard_pending() { pending_frames = 0; }
+
+void Audio::reset_queue_control() {
+    control_time_ns = 0; filtered_queue_error = rate_bias = 0;
+    queue_primed = queue_low = false;
+    target_queue_ms = 0; playback_ratio = 1;
+    device_rate = device_period_frames = 0;
+}
+
+void Audio::begin_frame(double fps, bool paced) {
+    if (!stream || muted) return;
+    if (!paced) {
+        if (playback_ratio != 1 && !SDL_SetAudioStreamFrequencyRatio(stream, 1))
+            throw std::runtime_error(std::string("Audio: ") + SDL_GetError());
+        reset_queue_control();
+        return;
+    }
+    // Offline/memory streams have no independently clocked consumer to follow.
+    auto device = SDL_GetAudioStreamDevice(stream);
+    if (!device || !rate || !std::isfinite(fps) || fps < 1 || fps > 1000) return;
+    SDL_AudioSpec spec{};
+    int period = 0;
+    if (SDL_GetAudioDeviceFormat(device, &spec, &period)) {
+        device_rate = spec.freq; device_period_frames = period;
+    }
+    double period_ms = device_rate > 0 && device_period_frames > 0 ?
+        device_period_frames * 1000.0 / device_rate : 512000.0 / rate;
+    // Measured just BEFORE retro_run: leave room above this cushion for the
+    // next frame's batch. This is a target, not the emergency overflow ceiling.
+    target_queue_ms = std::clamp(std::max(2 * period_ms, 1500.0 / fps), 20.0, 60.0);
+    int bytes = SDL_GetAudioStreamQueued(stream);
+    if (bytes < 0) throw std::runtime_error(std::string("Audio: ") + SDL_GetError());
+    double queued = (bytes / 4.0 + pending_frames) * 1000 / rate;
+    uint64_t now = SDL_GetTicksNS();
+    if (!queue_primed) {
+        // Once per start/resume/rate change, not on every underrun. Continually
+        // inserting silence would disguise a core that cannot keep up.
+        size_t wanted = size_t(std::ceil(target_queue_ms * rate / 1000));
+        size_t present = size_t(bytes) / 4 + pending_frames;
+        if (wanted > present) {
+            std::vector<int16_t> silence((wanted - present) * 2);
+            if (!SDL_PutAudioStreamData(stream, silence.data(), int(silence.size() * sizeof(int16_t))))
+                throw std::runtime_error(std::string("Audio: ") + SDL_GetError());
+            primed_frames += wanted - present;
+        }
+        queue_primed = true;
+        control_time_ns = now;
+        return;
+    }
+    bool low = queued < period_ms;
+    if (low && !queue_low) ++low_queue_events;
+    queue_low = low;
+    double seconds = now > control_time_ns ? double(now - control_time_ns) / 1e9 : 0;
+    control_time_ns = now;
+    if (seconds <= 0) return;
+    double error = queued - target_queue_ms;
+    if (seconds > .25) {
+        // A debugger stop or long core stall is not evidence of clock drift.
+        rate_bias = 0;
+        filtered_queue_error = error;
+    }
+    seconds = std::min(seconds, .1);
+    // Smooth the device-period sawtooth, then use a slow integral term for
+    // persistent clock skew. Anti-windup lets opposite drift recover promptly.
+    filtered_queue_error += seconds / (.5 + seconds) * (error - filtered_queue_error);
+    double proportional = .00015 * filtered_queue_error;
+    double bias = std::clamp(rate_bias + .00002 * filtered_queue_error * seconds,
+                             -max_rate_adjustment, max_rate_adjustment);
+    double correction = proportional + bias;
+    if (std::abs(correction) <= max_rate_adjustment || correction * filtered_queue_error < 0)
+        rate_bias = bias;
+    correction = std::clamp(proportional + rate_bias, -max_rate_adjustment, max_rate_adjustment);
+    // A high queue needs faster consumption in SDL (the inverse of a
+    // resampler's output/input ratio). Limit slew as well as total pitch change.
+    float ratio = float(std::clamp(1 + correction,
+                                  playback_ratio - .002 * seconds, playback_ratio + .002 * seconds));
+    if (ratio != playback_ratio) {
+        if (!SDL_SetAudioStreamFrequencyRatio(stream, ratio))
+            throw std::runtime_error(std::string("Audio: ") + SDL_GetError());
+        playback_ratio = ratio;
+    }
+}
 
 bool Audio::sample(int16_t left, int16_t right) {
     if (!stream || muted) return true;

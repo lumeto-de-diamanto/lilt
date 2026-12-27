@@ -107,21 +107,32 @@ struct Input {
 
 struct Audio {
     static constexpr unsigned max_queue_ms = 120;
+    static constexpr double max_rate_adjustment = .005;
     SDL_AudioStream* stream = nullptr;
     int rate = 0;
     bool muted = false;
     uint64_t submitted = 0, overflows = 0, dropped_frames = 0;
+    uint64_t low_queue_events = 0, primed_frames = 0; // Low-queue episodes, not measured hardware underruns.
+    double target_queue_ms = 0;
+    float playback_ratio = 1;
+    int device_rate = 0, device_period_frames = 0;
     ~Audio();
     void open(double sample_rate);
     void pause(bool paused);
     bool sample(int16_t left, int16_t right);
     bool flush();
     void discard_pending();
+    void begin_frame(double fps, bool paced = true);
+    // Reset bookkeeping after installing a fresh (unity-ratio) stream.
+    void reset_queue_control();
     size_t push(const int16_t* samples, size_t frames);
     double queued_ms() const;
 private:
     std::array<int16_t, 512> pending_samples{};
     size_t pending_frames = 0;
+    uint64_t control_time_ns = 0;
+    double filtered_queue_error = 0, rate_bias = 0;
+    bool queue_primed = false, queue_low = false;
     size_t submit(const int16_t* samples, size_t frames);
 };
 
@@ -199,7 +210,7 @@ struct Core {
     void load(const fs::path& core, const fs::path& content_path);
     void unload(bool discard_save = false);
     void reset();
-    void run();
+    void run(bool paced = true);
     void configure_controllers();
     void set_ps1_analog(unsigned port, bool enabled);
     void save_memory(bool restore = false);

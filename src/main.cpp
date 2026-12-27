@@ -154,6 +154,8 @@ int main(int argc, char** argv) {
         std::vector<double> timings;
         struct FrameTiming {
             double elapsed, interval, events, core, ui, render, swap, wait, target;
+            double audio_queue;
+            double audio_ratio, audio_target;
         };
         std::vector<FrameTiming> frame_timings;
         uint64_t previous_start = started;
@@ -165,7 +167,7 @@ int main(int argc, char** argv) {
             if (args.frames) app.menu = false;
             bool running = core.loaded && !app.menu;
             if (running) {
-                try { core.run(); }
+                try { core.run(!args.unthrottled); }
                 catch (const std::exception& e) {
                     if (args.frames) throw;
                     std::cerr << "Emulation: " << e.what() << '\n';
@@ -226,7 +228,8 @@ int main(int argc, char** argv) {
                     double(events_end - frame_start) / 1e6, double(core_end - events_end) / 1e6,
                     double(ui_end - core_end) / 1e6, double(render_end - ui_end) / 1e6,
                     double(swap_end - render_end) / 1e6, double(SDL_GetTicksNS() - swap_end) / 1e6,
-                    double(period) / 1e6});
+                    double(period) / 1e6, core.audio.queued_ms(),
+                    core.audio.playback_ratio, core.audio.target_queue_ms});
                 previous_start = frame_start;
             }
             if (done) break;
@@ -234,10 +237,11 @@ int main(int argc, char** argv) {
         uint64_t finished = SDL_GetTicksNS();
         if (!args.trace.empty()) {
             std::ofstream out(args.trace);
-            out << "elapsed_s,interval_ms,events_ms,core_ms,ui_ms,render_ms,swap_ms,wait_ms,target_ms\n";
+            out << "elapsed_s,interval_ms,events_ms,core_ms,ui_ms,render_ms,swap_ms,wait_ms,target_ms,audio_queue_ms,audio_rate_ratio,audio_target_ms\n";
             for (const auto& t : frame_timings)
                 out << t.elapsed << ',' << t.interval << ',' << t.events << ',' << t.core << ',' << t.ui
-                    << ',' << t.render << ',' << t.swap << ',' << t.wait << ',' << t.target << '\n';
+                    << ',' << t.render << ',' << t.swap << ',' << t.wait << ',' << t.target << ',' << t.audio_queue
+                    << ',' << t.audio_ratio << ',' << t.audio_target << '\n';
             if (!out) throw std::runtime_error("Cannot write frame trace.");
         }
         if (!args.report.empty()) {
@@ -298,6 +302,9 @@ int main(int argc, char** argv) {
                 {"core_average_ms", average}, {"core_p99_ms", p99}, {"missed_scheduler_deadlines", missed},
                 {"audio_overflows", core.audio.overflows}, {"audio_frames", core.audio.submitted},
                 {"audio_dropped_frames", core.audio.dropped_frames}, {"audio_queued_ms", core.audio.queued_ms()},
+                {"audio_rate_ratio", core.audio.playback_ratio}, {"audio_target_ms", core.audio.target_queue_ms},
+                {"audio_low_queue_events", core.audio.low_queue_events}, {"audio_primed_frames", core.audio.primed_frames},
+                {"audio_device_rate", core.audio.device_rate}, {"audio_device_period_frames", core.audio.device_period_frames},
                 {"unthrottled", args.unthrottled},
                 {"note", "Timing does not measure compositor presentation or physical input latency. Audio queue time excludes device/hardware buffering."}};
             auto text = report.dump(2) + "\n"; atomic_write(fs::absolute(args.report), text.data(), text.size());

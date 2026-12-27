@@ -314,7 +314,7 @@ void Core::reset() {
     // semantics, and its current battery-backed memory must remain in place.
 }
 
-void Core::run() {
+void Core::run(bool paced) {
     if (!loaded) return;
     if (controllers_dirty) configure_controllers();
     if (input.ds_touch.enabled) {
@@ -327,6 +327,7 @@ void Core::run() {
         (SDL_GetWindowFlags(video.window) & SDL_WINDOW_INPUT_FOCUS));
     input.snapshot();
     uint64_t start = SDL_GetTicksNS();
+    audio.begin_frame(av.timing.fps, paced);
     if (frame_time.callback) {
         int64_t delta = last_frame_ns ? int64_t((start - last_frame_ns) / 1000) : frame_time.reference;
         frame_time.callback(delta);
@@ -840,6 +841,7 @@ bool Core::environment(unsigned cmd, void* data) {
                     std::swap(audio.stream, pending.stream);
                     std::swap(audio.rate, pending.rate);
                     audio.discard_pending();
+                    audio.reset_queue_control();
                 }
             }
             av = next;
