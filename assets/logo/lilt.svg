@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="256" height="256" viewBox="0 0 256 256"
+     role="img" aria-labelledby="title description">
+  <title id="title">Lilt</title>
+  <desc id="description">A cyan L enclosing a D-pad and four face buttons. The same shape can be read as a projected cube with cyan left and bottom faces and a dark-blue front.</desc>
+
+  <!-- Colors from logo_base.png; cyan matches MenuPalette::accent. -->
+  <rect id="background" width="256" height="256" fill="#050D28"/>
+
+  <g id="mark" fill="#7CDCF4">
+    <!-- One joined silhouette avoids a seam between the two cube faces. -->
+    <path id="cube-sides-and-letter-l"
+          d="M48 16V208H240L208 240H16V48Z"/>
+
+    <g id="front-controls">
+      <path id="d-pad"
+            d="M102 36H118V70H152V86H118V120H102V86H68V70H102Z"/>
+      <g id="face-buttons">
+        <circle id="button-top" cx="178" cy="114" r="10"/>
+        <circle id="button-left" cx="146" cy="146" r="10"/>
+        <circle id="button-right" cx="210" cy="146" r="10"/>
+        <circle id="button-bottom" cx="178" cy="178" r="10"/>
+      </g>
+    </g>
+  </g>
+</svg>

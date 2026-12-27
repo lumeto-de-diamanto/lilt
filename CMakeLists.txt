@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.24)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON CACHE BOOL "Export compiler commands for editor tooling")
 project(lilt VERSION 0.1.0 LANGUAGES C CXX)
+include(GNUInstallDirs)
+set(lilt_app_id "io.github.lumeto_de_diamanto.Lilt")
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 include(FetchContent)
@@ -76,6 +78,16 @@ find_package(OpenGL REQUIRED)
 add_executable(lilt-font-embed ${imgui_SOURCE_DIR}/misc/fonts/binary_to_compressed_c.cpp)
 set(lilt_font_data "${CMAKE_CURRENT_BINARY_DIR}/generated/menu_font_data.hpp")
 file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/generated")
+configure_file(src/app_identity.hpp.in "${CMAKE_CURRENT_BINARY_DIR}/generated/app_identity.hpp" @ONLY)
+set(lilt_icon_data "${CMAKE_CURRENT_BINARY_DIR}/generated/app_icon_data.hpp")
+add_custom_command(OUTPUT "${lilt_icon_data}"
+  COMMAND ${CMAKE_COMMAND}
+    "-DENCODER=$<TARGET_FILE:lilt-font-embed>"
+    "-DINPUT=${CMAKE_CURRENT_SOURCE_DIR}/assets/logo/lilt.bmp"
+    "-DOUTPUT=${lilt_icon_data}"
+    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/EmbedIcon.cmake"
+  DEPENDS lilt-font-embed cmake/EmbedIcon.cmake assets/logo/lilt.bmp
+  VERBATIM)
 add_custom_command(OUTPUT "${lilt_font_data}"
   COMMAND ${CMAKE_COMMAND}
     "-DENCODER=$<TARGET_FILE:lilt-font-embed>"
@@ -86,7 +98,7 @@ add_custom_command(OUTPUT "${lilt_font_data}"
     assets/fonts/Lato-Regular.ttf assets/fonts/Lato-Bold.ttf
   VERBATIM)
 add_library(lilt_ui STATIC
-  src/menu_fonts.cpp src/menu_icons.cpp "${lilt_font_data}"
+  src/menu_fonts.cpp src/menu_icons.cpp src/app_icon.cpp "${lilt_font_data}" "${lilt_icon_data}"
   ${imgui_SOURCE_DIR}/imgui.cpp ${imgui_SOURCE_DIR}/imgui_draw.cpp
   ${imgui_SOURCE_DIR}/imgui_tables.cpp ${imgui_SOURCE_DIR}/imgui_widgets.cpp
   ${imgui_SOURCE_DIR}/backends/imgui_impl_sdl3.cpp
@@ -98,14 +110,20 @@ set(lilt_menu_sources
   src/menu.cpp src/menu_pages.cpp src/menu_settings.cpp
   src/menu_browser.cpp src/menu_navigation.cpp src/menu_render.cpp)
 add_library(lilt_app OBJECT src/main.cpp ${lilt_menu_sources} src/core.cpp src/video.cpp src/input.cpp src/storage.cpp)
-target_include_directories(lilt_app PRIVATE src ${libretro_SOURCE_DIR}/include)
+target_include_directories(lilt_app PRIVATE src ${libretro_SOURCE_DIR}/include "${CMAKE_CURRENT_BINARY_DIR}/generated")
 target_compile_definitions(lilt_app PRIVATE GL_GLEXT_PROTOTYPES)
 target_compile_options(lilt_app PRIVATE -Wall -Wextra -Wpedantic)
 target_link_libraries(lilt_app PUBLIC lilt_ui nlohmann_json::nlohmann_json ${CMAKE_DL_LIBS})
 add_executable(lilt)
 target_link_libraries(lilt PRIVATE lilt_app)
-install(TARGETS lilt RUNTIME DESTINATION bin)
-include(GNUInstallDirs)
+install(TARGETS lilt RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}")
+configure_file(packaging/lilt.desktop.in "${CMAKE_CURRENT_BINARY_DIR}/${lilt_app_id}.desktop" @ONLY)
+install(FILES "${CMAKE_CURRENT_BINARY_DIR}/${lilt_app_id}.desktop"
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/applications")
+install(FILES assets/logo/lilt.svg
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps" RENAME "${lilt_app_id}.svg")
+install(FILES assets/logo/lilt.png
+  DESTINATION "${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps" RENAME "${lilt_app_id}.png")
 install(FILES assets/fonts/LICENSE-Lato.txt
   assets/menu-icons/LICENSE-Tabler.txt
   DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/lilt")

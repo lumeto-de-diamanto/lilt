@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Lilt
+GenericName=Libretro Frontend
+Comment=Play retro games with Libretro cores
+Exec=lilt
+Icon=@lilt_app_id@
+Terminal=false
+Categories=Game;Emulator;
+StartupNotify=true
+StartupWMClass=@lilt_app_id@

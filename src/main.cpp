@@ -2,6 +2,7 @@
 #include "cursor.hpp"
 #include "menu.hpp"
 #include "fps_overlay.hpp"
+#include "app_identity.hpp"
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_opengl3.h>
@@ -118,6 +119,8 @@ int main(int argc, char** argv) {
             std::cout << "Imported " << r.copied << " files; skipped " << r.skipped << ".\n";
             if (args.game.empty()) return 0;
         }
+        if (!SDL_SetAppMetadata(AppIdentity::name, AppIdentity::version, AppIdentity::id))
+            throw std::runtime_error(std::string("Application metadata: ") + SDL_GetError());
         if (std::getenv("WAYLAND_DISPLAY")) SDL_SetHint(SDL_HINT_VIDEO_DRIVER, "wayland,x11");
         SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI, "1");
         SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_PS5, "1");

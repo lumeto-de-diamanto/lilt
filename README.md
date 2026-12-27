@@ -10,6 +10,12 @@ cmake --build build -j 8
 ./build/lilt
 ```
 
+### Desktop launcher and icon
+
+```sh
+cmake --install build --prefix "$HOME/.local"
+```
+
 ### Import your existing Flatpak data
 
 Close RetroArch first, then use the CLI:

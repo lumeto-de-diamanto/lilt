@@ -1,0 +1,7 @@
+#pragma once
+
+namespace AppIdentity {
+inline constexpr char name[] = "Lilt";
+inline constexpr char version[] = "@PROJECT_VERSION@";
+inline constexpr char id[] = "@lilt_app_id@";
+}

@@ -1,5 +1,6 @@
 #include "runtime.hpp"
 #include "geometry.hpp"
+#include "app_icon.hpp"
 #include <imgui.h>
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,7 @@ Video::Video(Settings& settings, bool hidden) {
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY |
         (hidden ? SDL_WINDOW_HIDDEN : 0));
     if (!window) throw std::runtime_error(SDL_GetError());
+    set_app_icon(window);
     frontend = SDL_GL_CreateContext(window);
     if (!frontend) { SDL_DestroyWindow(window); window = nullptr; throw std::runtime_error(SDL_GetError()); }
     // The scheduler follows the core clock. Never let a fixed 60 Hz swap slow a
