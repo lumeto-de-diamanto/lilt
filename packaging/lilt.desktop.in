@@ -2,7 +2,7 @@
 Type=Application
 Name=Lilt
 GenericName=Libretro Frontend
-Comment=Play retro games with Libretro cores
+Comment=A light Libretro frontend
 Exec=lilt
 Icon=@lilt_app_id@
 Terminal=false
