@@ -43,12 +43,6 @@ ctest --test-dir build --output-on-failure
 ctest --test-dir build -R '^smoke$' --output-on-failure
 ```
 
-All tests are written in C++. With `xvfb-run` installed when configuring the
-build, CTest also registers the isolated OpenGL/runtime, menu, pointer, multitap,
-and frontend smoke suites. They use private data directories, dummy audio, and
-virtual controllers; the smoke host uses the frontend's real entry point with
-physical-controller access blocked only in the test build.
-
 ## Caveats
 
 - OpenGL and software video are supported; Vulkan requests are rejected honestly.
